@@ -207,9 +207,7 @@ class TestComputeOpportunityScore:
         pmn = _make_pmn(pmn=100, confidence=1.0)
         metrics = _make_metrics(liquidity_score=100)
 
-        result = compute_opportunity_score(
-            listing, pmn, metrics, llm_result={"is_relevant": True}
-        )
+        result = compute_opportunity_score(listing, pmn, metrics, llm_result={"is_relevant": True})
 
         # margin=0.9*35 + liquidity=1.0*20 + freshness~1.0*15 + confidence=1.0*15 + seller=1.0*10 + llm=1.0*5 = 96.5
         assert result["score"] >= 90
@@ -279,9 +277,7 @@ class TestComputeOpportunityScore:
         pmn = _make_pmn(pmn=100, confidence=1.0)
         metrics = _make_metrics(liquidity_score=100)
 
-        result = compute_opportunity_score(
-            listing, pmn, metrics, llm_result={"is_relevant": True}
-        )
+        result = compute_opportunity_score(listing, pmn, metrics, llm_result={"is_relevant": True})
 
         assert 0 <= result["score"] <= 100
 
@@ -323,7 +319,12 @@ class TestComputeOpportunityScore:
         result = compute_opportunity_score(listing, pmn, metrics)
 
         assert set(result["breakdown"].keys()) == {
-            "margin", "liquidity", "freshness", "pmn_confidence", "seller_rating", "llm",
+            "margin",
+            "liquidity",
+            "freshness",
+            "pmn_confidence",
+            "seller_rating",
+            "llm",
         }
         for factor in result["breakdown"].values():
             assert "raw" in factor
@@ -380,7 +381,9 @@ def compute_opportunity_score(
     margin_raw = max(0.0, (pmn - price) / pmn) if pmn > 0 else 0.0
 
     # Liquidity: from ProductDailyMetrics (0-100 → 0-1)
-    liquidity_raw = (float(metrics.liquidity_score) / 100.0) if metrics and metrics.liquidity_score else 0.0
+    liquidity_raw = (
+        (float(metrics.liquidity_score) / 100.0) if metrics and metrics.liquidity_score else 0.0
+    )
 
     # Freshness: decays over 7 days from observed_at
     if listing.observed_at:
@@ -700,7 +703,9 @@ async def trigger_alerts(
             if confidence < settings.min_pmn_confidence:
                 logger.debug(
                     "Skipping listing %s: PMN confidence %.2f below threshold %.2f",
-                    listing.obs_id, confidence, settings.min_pmn_confidence,
+                    listing.obs_id,
+                    confidence,
+                    settings.min_pmn_confidence,
                 )
                 continue
 
@@ -717,7 +722,9 @@ async def trigger_alerts(
             tier = _determine_tier(score)
             if tier is None:
                 logger.debug(
-                    "Suppressed listing %s (score=%.1f)", listing.obs_id, score,
+                    "Suppressed listing %s (score=%.1f)",
+                    listing.obs_id,
+                    score,
                 )
                 continue
 
@@ -979,7 +986,7 @@ In `backend/main.py`, add to `ProductDetail` class (around line 272, before `rec
 In the `product_detail` endpoint (around line 362-464), find where `pmn` is populated from `pmn_data` and add:
 
 ```python
-    pmn_confidence=float(pmn_data.confidence) if pmn_data and pmn_data.confidence else None,
+pmn_confidence = (float(pmn_data.confidence) if pmn_data and pmn_data.confidence else None,)
 ```
 
 - [ ] **Step 3: Run existing tests**
@@ -1040,45 +1047,50 @@ git commit -m "feat: add opportunity_score to /products/discovery response"
 In the `/health/overview` endpoint in `backend/routers/health.py`, after the existing queries, add:
 
 ```python
-    # Pipeline latency stats (last 24h)
-    from sqlalchemy import func as sa_func, literal
+# Pipeline latency stats (last 24h)
+from sqlalchemy import func as sa_func, literal
 
-    latency_cutoff = datetime.now(UTC) - timedelta(hours=24)
-    latency_target_seconds = 75 * 60  # 1h15
+latency_cutoff = datetime.now(UTC) - timedelta(hours=24)
+latency_target_seconds = 75 * 60  # 1h15
 
-    latency_expr = (
-        sa_func.extract("epoch", AlertEvent.sent_at)
-        - sa_func.extract("epoch", IngestionRun.started_at)
+latency_expr = sa_func.extract("epoch", AlertEvent.sent_at) - sa_func.extract(
+    "epoch", IngestionRun.started_at
+)
+
+latency_query = (
+    db.query(
+        sa_func.avg(latency_expr).label("avg_seconds"),
+        sa_func.percentile_cont(0.95).within_group(latency_expr).label("p95_seconds"),
+        sa_func.count().label("total"),
+        sa_func.count().filter(latency_expr <= latency_target_seconds).label("within_target"),
     )
-
-    latency_query = (
-        db.query(
-            sa_func.avg(latency_expr).label("avg_seconds"),
-            sa_func.percentile_cont(0.95).within_group(latency_expr).label("p95_seconds"),
-            sa_func.count().label("total"),
-            sa_func.count().filter(latency_expr <= latency_target_seconds).label("within_target"),
-        )
-        .join(IngestionRun, AlertEvent.ingestion_run_id == IngestionRun.run_id)
-        .filter(
-            AlertEvent.sent_at > latency_cutoff,
-            AlertEvent.ingestion_run_id.isnot(None),
-            AlertEvent.suppressed.is_(False),
-        )
-        .first()
+    .join(IngestionRun, AlertEvent.ingestion_run_id == IngestionRun.run_id)
+    .filter(
+        AlertEvent.sent_at > latency_cutoff,
+        AlertEvent.ingestion_run_id.isnot(None),
+        AlertEvent.suppressed.is_(False),
     )
+    .first()
+)
 
-    if latency_query and latency_query.avg_seconds:
-        latency_stats = {
-            "avg_ingestion_to_alert_minutes": round(latency_query.avg_seconds / 60, 1),
-            "p95_ingestion_to_alert_minutes": round(latency_query.p95_seconds / 60, 1) if latency_query.p95_seconds else None,
-            "alerts_within_target_pct": round(latency_query.within_target / latency_query.total * 100, 1) if latency_query.total else None,
-        }
-    else:
-        latency_stats = {
-            "avg_ingestion_to_alert_minutes": None,
-            "p95_ingestion_to_alert_minutes": None,
-            "alerts_within_target_pct": None,
-        }
+if latency_query and latency_query.avg_seconds:
+    latency_stats = {
+        "avg_ingestion_to_alert_minutes": round(latency_query.avg_seconds / 60, 1),
+        "p95_ingestion_to_alert_minutes": round(latency_query.p95_seconds / 60, 1)
+        if latency_query.p95_seconds
+        else None,
+        "alerts_within_target_pct": round(
+            latency_query.within_target / latency_query.total * 100, 1
+        )
+        if latency_query.total
+        else None,
+    }
+else:
+    latency_stats = {
+        "avg_ingestion_to_alert_minutes": None,
+        "p95_ingestion_to_alert_minutes": None,
+        "alerts_within_target_pct": None,
+    }
 ```
 
 Add to the response dict:
@@ -1112,18 +1124,20 @@ git commit -m "feat: add pipeline latency stats to /health/overview"
 In `send_opportunity_alert`, find where the HTML message body is constructed. Add the opportunity score and top factors. The `opportunity` dict now includes `opportunity_score` and `score_breakdown` keys (set in alert_engine.py task 5). Add after the margin line:
 
 ```python
-    # Opportunity score
-    opp_score = opportunity.get("opportunity_score")
-    if opp_score is not None:
-        score_emoji = "🟢" if opp_score >= 80 else "🟡" if opp_score >= 50 else "🔴"
-        msg_parts.append(f"{score_emoji} <b>Score:</b> {opp_score:.0f}/100")
+# Opportunity score
+opp_score = opportunity.get("opportunity_score")
+if opp_score is not None:
+    score_emoji = "🟢" if opp_score >= 80 else "🟡" if opp_score >= 50 else "🔴"
+    msg_parts.append(f"{score_emoji} <b>Score:</b> {opp_score:.0f}/100")
 
-        # Top 3 contributing factors
-        breakdown = opportunity.get("score_breakdown", {})
-        if breakdown:
-            top_factors = sorted(breakdown.items(), key=lambda x: x[1].get("weighted", 0), reverse=True)[:3]
-            factors_str = ", ".join(f"{k} {v['weighted']:.0f}pts" for k, v in top_factors)
-            msg_parts.append(f"📊 {factors_str}")
+    # Top 3 contributing factors
+    breakdown = opportunity.get("score_breakdown", {})
+    if breakdown:
+        top_factors = sorted(
+            breakdown.items(), key=lambda x: x[1].get("weighted", 0), reverse=True
+        )[:3]
+        factors_str = ", ".join(f"{k} {v['weighted']:.0f}pts" for k, v in top_factors)
+        msg_parts.append(f"📊 {factors_str}")
 ```
 
 - [ ] **Step 2: Commit**
@@ -1145,54 +1159,58 @@ git commit -m "feat: include opportunity score and top factors in Telegram alert
 In `trigger_alerts`, add LLM gating logic for telegram-tier alerts. Before the `if tier == "telegram":` block that sends the Telegram message, add:
 
 ```python
-            # LLM gate for telegram tier
-            if tier == "telegram" and getattr(product_template, "enable_llm_validation", False):
-                if settings.gemini_api_key:
-                    try:
-                        from libs.common.llm_service import assess_listing_relevance
-                        from libs.common.models import Listing as ListingModel
+# LLM gate for telegram tier
+if tier == "telegram" and getattr(product_template, "enable_llm_validation", False):
+    if settings.gemini_api_key:
+        try:
+            from libs.common.llm_service import assess_listing_relevance
+            from libs.common.models import Listing as ListingModel
 
-                        listing_obj = ListingModel(
-                            source=listing.source,
-                            listing_id=listing.listing_id,
-                            title=listing.title or "",
-                            price=float(listing.price) if listing.price else None,
-                            currency=listing.currency or "EUR",
-                            condition_raw=listing.condition,
-                            condition_norm=None,
-                            location=listing.location,
-                            seller_rating=float(listing.seller_rating) if listing.seller_rating else None,
-                            shipping_cost=float(listing.shipping_cost) if listing.shipping_cost else None,
-                            observed_at=listing.observed_at or datetime.now(UTC),
-                            is_sold=listing.is_sold or False,
-                            url=listing.url,
-                        )
+            listing_obj = ListingModel(
+                source=listing.source,
+                listing_id=listing.listing_id,
+                title=listing.title or "",
+                price=float(listing.price) if listing.price else None,
+                currency=listing.currency or "EUR",
+                condition_raw=listing.condition,
+                condition_norm=None,
+                location=listing.location,
+                seller_rating=float(listing.seller_rating) if listing.seller_rating else None,
+                shipping_cost=float(listing.shipping_cost) if listing.shipping_cost else None,
+                observed_at=listing.observed_at or datetime.now(UTC),
+                is_sold=listing.is_sold or False,
+                url=listing.url,
+            )
 
-                        llm_result = assess_listing_relevance(
-                            listing_obj,
-                            getattr(listing, "screenshot_path", None),
-                            product_template,
-                            product_template.words_to_avoid or [],
-                        )
+            llm_result = assess_listing_relevance(
+                listing_obj,
+                getattr(listing, "screenshot_path", None),
+                product_template,
+                product_template.words_to_avoid or [],
+            )
 
-                        # Re-score with LLM result
-                        score_result = compute_opportunity_score(
-                            listing, pmn_data, metrics, llm_result=llm_result,
-                        )
-                        score = score_result["score"]
-                        tier = _determine_tier(score)
-                        alert_event.opportunity_score = score
-                        alert_event.tier = tier
+            # Re-score with LLM result
+            score_result = compute_opportunity_score(
+                listing,
+                pmn_data,
+                metrics,
+                llm_result=llm_result,
+            )
+            score = score_result["score"]
+            tier = _determine_tier(score)
+            alert_event.opportunity_score = score
+            alert_event.tier = tier
 
-                        if tier is None:
-                            logger.info(
-                                "LLM downgraded listing %s below threshold (new score=%.1f)",
-                                listing.obs_id, score,
-                            )
-                            continue
+            if tier is None:
+                logger.info(
+                    "LLM downgraded listing %s below threshold (new score=%.1f)",
+                    listing.obs_id,
+                    score,
+                )
+                continue
 
-                    except Exception as exc:
-                        logger.warning("LLM validation failed, proceeding without: %s", exc)
+        except Exception as exc:
+            logger.warning("LLM validation failed, proceeding without: %s", exc)
 ```
 
 - [ ] **Step 2: Commit**

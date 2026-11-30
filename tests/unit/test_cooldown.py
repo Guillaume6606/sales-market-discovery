@@ -1,6 +1,7 @@
 """Shared (Redis-backed) source cooldown: connector sets it, scheduler honours it."""
 
-import httpx
+from types import SimpleNamespace
+
 import pytest
 
 from ingestion.connectors import vinted_api
@@ -26,13 +27,19 @@ class BrokenRedis:
         raise ConnectionError("redis down")
 
 
-def _forbidden_factory(calls: list[httpx.Request], status: int = 403):
-    def respond(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
-        return httpx.Response(status)
+def _forbidden_factory(calls: list[str], status: int = 403):
+    class Session:
+        cookies: dict[str, str] = {}
+
+        async def get(self, url: str, **kwargs):
+            calls.append(url)
+            return SimpleNamespace(status_code=status)
+
+        async def close(self) -> None:
+            return None
 
     def scraper_factory(baseurl, *, config):
-        return ReliableVintedScraper(baseurl, config={"transport": httpx.MockTransport(respond)})
+        return ReliableVintedScraper(baseurl, session=Session())
 
     return scraper_factory
 
@@ -42,7 +49,7 @@ async def test_forbidden_sets_shared_cooldown_and_blocks_new_process(
     monkeypatch, status: int
 ) -> None:
     fake_redis = FakeRedis()
-    calls: list[httpx.Request] = []
+    calls: list[str] = []
     monkeypatch.setattr(vinted_api, "ReliableVintedScraper", _forbidden_factory(calls, status))
     monkeypatch.setattr(vinted_api, "_get_redis", lambda: fake_redis)
     monkeypatch.setattr(vinted_api.VintedAPIConnector, "_cooldown_until", 0.0)
@@ -60,7 +67,7 @@ async def test_forbidden_sets_shared_cooldown_and_blocks_new_process(
 
 
 async def test_redis_outage_falls_back_to_in_process_cooldown(monkeypatch) -> None:
-    calls: list[httpx.Request] = []
+    calls: list[str] = []
     monkeypatch.setattr(vinted_api, "ReliableVintedScraper", _forbidden_factory(calls))
     monkeypatch.setattr(vinted_api, "_get_redis", lambda: BrokenRedis())
     monkeypatch.setattr(vinted_api.VintedAPIConnector, "_cooldown_until", 0.0)
@@ -74,7 +81,7 @@ async def test_redis_outage_falls_back_to_in_process_cooldown(monkeypatch) -> No
 
 async def test_expired_shared_cooldown_allows_new_attempt(monkeypatch) -> None:
     fake_redis = FakeRedis()
-    calls: list[httpx.Request] = []
+    calls: list[str] = []
     monkeypatch.setattr(vinted_api, "ReliableVintedScraper", _forbidden_factory(calls))
     monkeypatch.setattr(vinted_api, "_get_redis", lambda: fake_redis)
     monkeypatch.setattr(vinted_api.VintedAPIConnector, "_cooldown_until", 0.0)

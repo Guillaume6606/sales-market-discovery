@@ -191,11 +191,11 @@ Action: check vinted connector for HTML structure changes
 
 ```python
 # Connector audit
-audit_sample_size: int = 3              # listings per ingestion run (continuous mode)
-audit_accuracy_green: float = 0.90      # green threshold
-audit_accuracy_yellow: float = 0.80     # yellow threshold (below = red + alert)
+audit_sample_size: int = 3  # listings per ingestion run (continuous mode)
+audit_accuracy_green: float = 0.90  # green threshold
+audit_accuracy_yellow: float = 0.80  # yellow threshold (below = red + alert)
 audit_daily_token_budget: int = 100000  # daily token budget for continuous sampling
-audit_enabled: bool = True              # master switch for continuous sampling
+audit_enabled: bool = True  # master switch for continuous sampling
 ```
 
 ---

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 
 COOLDOWN_SECONDS = 300
+PROXY_DENIAL_RETRIES = 2
 _redis: Redis | None = None
 
 
@@ -80,11 +81,12 @@ class LeBonCoinAPIConnector:
         proxy: lbc.Proxy | None = None,
     ) -> None:
         # Allow dependency injection for easier testing while still supporting proxy configuration.
+        self._proxy: lbc.Proxy | None = None
         if client is not None:
             self._client = client
         else:
-            effective_proxy = proxy if proxy is not None else _proxy_from_settings()
-            self._client = lbc.Client(proxy=effective_proxy, max_retries=0)
+            self._proxy = proxy if proxy is not None else _proxy_from_settings()
+            self._client = lbc.Client(proxy=self._proxy, max_retries=0)
 
         self._scraping_utils = ScrapingUtils()
 
@@ -162,7 +164,7 @@ class LeBonCoinAPIConnector:
             filters["page"] = page
 
             try:
-                raw_response = await asyncio.to_thread(self._client.search, **filters)
+                raw_response = await self._search_page(filters)
             except Exception as exc:
                 denied_status = _denial_status(exc)
                 if denied_status is not None:
@@ -191,6 +193,19 @@ class LeBonCoinAPIConnector:
             page += 1
 
         return results
+
+    async def _search_page(self, filters: dict[str, Any]) -> Any:
+        """Run one search; a denial behind a rotating proxy is retried on a new session."""
+        retries = PROXY_DENIAL_RETRIES if self._proxy is not None else 0
+        for attempt in range(retries + 1):
+            try:
+                return await asyncio.to_thread(self._client.search, **filters)
+            except Exception as exc:
+                if _denial_status(exc) is None or attempt == retries:
+                    raise
+                logger.warning("LeBonCoin denial, retrying on a fresh proxy session")
+                self._client = await asyncio.to_thread(lbc.Client, proxy=self._proxy, max_retries=0)
+        raise RuntimeError("LeBonCoin search exhausted retries")
 
     def _map_ad_to_listing(self, ad: Any) -> Listing | None:
         ad_data = self._ad_to_dict(ad)
