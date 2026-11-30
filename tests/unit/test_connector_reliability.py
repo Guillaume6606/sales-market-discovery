@@ -155,14 +155,7 @@ async def test_leboncoin_listing_count_is_not_transaction_count() -> None:
 
 
 async def test_vinted_feedback_and_item_counts_are_not_transaction_count(monkeypatch) -> None:
-    item = SimpleNamespace(
-        description="Good condition",
-        photos=[],
-        json_data={},
-        user=SimpleNamespace(item_count=30, feedback_count=20),
-        favourite_count=2,
-        view_count=10,
-    )
+    item = {"description": "Good condition", "photo_urls": []}
 
     class Scraper:
         async def item(self, listing_id: str) -> Any:

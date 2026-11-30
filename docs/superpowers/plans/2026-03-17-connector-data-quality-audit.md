@@ -47,12 +47,29 @@ def upgrade() -> None:
         sa.Column("llm_response", JSONB, nullable=True),
         sa.Column("field_results", JSONB, nullable=True),
         sa.Column("accuracy_score", sa.Numeric(3, 2), nullable=True),
-        sa.Column("audited_at", sa.TIMESTAMP(timezone=True), nullable=False, server_default=sa.text("now()")),
+        sa.Column(
+            "audited_at",
+            sa.TIMESTAMP(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
+        ),
         sa.Column("cost_tokens", sa.Integer, nullable=True),
     )
-    op.create_foreign_key("fk_connector_audit_run", "connector_audit", "ingestion_run", ["ingestion_run_id"], ["run_id"])
-    op.create_foreign_key("fk_connector_audit_obs", "connector_audit", "listing_observation", ["obs_id"], ["obs_id"])
-    op.create_check_constraint("ck_connector_audit_mode", "connector_audit", "audit_mode IN ('continuous', 'on_demand', 'cli')")
+    op.create_foreign_key(
+        "fk_connector_audit_run",
+        "connector_audit",
+        "ingestion_run",
+        ["ingestion_run_id"],
+        ["run_id"],
+    )
+    op.create_foreign_key(
+        "fk_connector_audit_obs", "connector_audit", "listing_observation", ["obs_id"], ["obs_id"]
+    )
+    op.create_check_constraint(
+        "ck_connector_audit_mode",
+        "connector_audit",
+        "audit_mode IN ('continuous', 'on_demand', 'cli')",
+    )
     op.create_index("ix_connector_audit_source_date", "connector_audit", ["source", "audited_at"])
     op.create_index("ix_connector_audit_obs", "connector_audit", ["obs_id"])
 
@@ -308,8 +325,13 @@ from libs.common.settings import settings
 VALID_VERDICTS = {"correct", "incorrect", "unverifiable"}
 
 AUDITED_FIELDS = [
-    "price", "title", "condition", "is_sold",
-    "location", "seller_rating", "shipping_cost",
+    "price",
+    "title",
+    "condition",
+    "is_sold",
+    "location",
+    "seller_rating",
+    "shipping_cost",
 ]
 
 ANTIBOT_PATTERNS = re.compile(
@@ -345,10 +367,7 @@ def parse_llm_verdict(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def compute_accuracy(field_results: dict[str, dict[str, Any]]) -> float | None:
     """Compute accuracy over verifiable fields. Returns None if no verifiable fields."""
-    verifiable = [
-        f for f in field_results.values()
-        if f.get("verdict") in ("correct", "incorrect")
-    ]
+    verifiable = [f for f in field_results.values() if f.get("verdict") in ("correct", "incorrect")]
     if not verifiable:
         return None
     correct = sum(1 for f in verifiable if f["verdict"] == "correct")
@@ -430,8 +449,7 @@ async def judge_listing(
     # Check for antibot before calling LLM
     if capture.html_snippet and detect_antibot(capture.html_snippet):
         blocked_results = {
-            f: {"verdict": "unverifiable", "reason": "blocked_by_antibot"}
-            for f in AUDITED_FIELDS
+            f: {"verdict": "unverifiable", "reason": "blocked_by_antibot"} for f in AUDITED_FIELDS
         }
         return {
             "field_results": blocked_results,
@@ -450,19 +468,23 @@ async def judge_listing(
     if capture.screenshot_path and os.path.exists(capture.screenshot_path):
         with open(capture.screenshot_path, "rb") as f:
             img_b64 = base64.b64encode(f.read()).decode()
-        parts.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:image/png;base64,{img_b64}"},
-        })
+        parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{img_b64}"},
+            }
+        )
 
     # HTML snippet (text input)
     if capture.html_snippet:
         # Truncate to ~50KB to avoid token explosion
         snippet = capture.html_snippet[:50000]
-        parts.append({
-            "type": "text",
-            "text": f"Raw HTML of the listing page:\n\n{snippet}",
-        })
+        parts.append(
+            {
+                "type": "text",
+                "text": f"Raw HTML of the listing page:\n\n{snippet}",
+            }
+        )
 
     parts.append({"type": "text", "text": prompt})
 
@@ -502,13 +524,14 @@ async def judge_listing(
             raw_text = re.sub(r"\n?```$", "", raw_text)
 
         llm_response = json.loads(raw_text)
-        cost_tokens = response.usage_metadata.total_token_count if hasattr(response, "usage_metadata") else 0
+        cost_tokens = (
+            response.usage_metadata.total_token_count if hasattr(response, "usage_metadata") else 0
+        )
 
     except Exception as exc:
         logger.error("LLM judge call failed for obs_id=%s: %s", listing.obs_id, exc)
         error_results = {
-            f: {"verdict": "unverifiable", "reason": f"llm_error: {exc}"}
-            for f in AUDITED_FIELDS
+            f: {"verdict": "unverifiable", "reason": f"llm_error: {exc}"} for f in AUDITED_FIELDS
         }
         return {
             "field_results": error_results,
@@ -588,7 +611,10 @@ async def capture_audit_batch(
                     if not html_only:
                         screenshots_dir = Path(settings.screenshot_storage_path) / "audit"
                         screenshots_dir.mkdir(parents=True, exist_ok=True)
-                        screenshot_file = screenshots_dir / f"audit_{listing.obs_id}_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}.png"
+                        screenshot_file = (
+                            screenshots_dir
+                            / f"audit_{listing.obs_id}_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}.png"
+                        )
                         await page.screenshot(
                             path=str(screenshot_file),
                             full_page=True,
@@ -602,7 +628,9 @@ async def capture_audit_batch(
                     )
 
                 except Exception as exc:
-                    logger.warning("Failed to capture listing %s (%s): %s", listing.obs_id, listing.url, exc)
+                    logger.warning(
+                        "Failed to capture listing %s (%s): %s", listing.obs_id, listing.url, exc
+                    )
                     results[listing.obs_id] = AuditCapture(screenshot_path=None, html_snippet=None)
 
                 # Anti-bot delay: 2-3 seconds between pages
@@ -643,6 +671,7 @@ async def audit_listings(
         with SessionLocal() as db:
             today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
             from sqlalchemy import func as sa_func
+
             used_tokens = (
                 db.query(sa_func.coalesce(sa_func.sum(ConnectorAudit.cost_tokens), 0))
                 .filter(ConnectorAudit.audited_at >= today_start)
@@ -651,7 +680,8 @@ async def audit_listings(
             if used_tokens >= settings.audit_daily_token_budget:
                 logger.warning(
                     "Daily audit token budget exhausted (%d/%d). Skipping continuous audit.",
-                    used_tokens, settings.audit_daily_token_budget,
+                    used_tokens,
+                    settings.audit_daily_token_budget,
                 )
                 return []
 
@@ -678,7 +708,9 @@ async def audit_listings(
             source=listing.source,
             audit_mode=audit_mode,
             screenshot_path=capture.screenshot_path,
-            html_snippet=capture.html_snippet[:1000] if capture.html_snippet else None,  # store truncated for DB
+            html_snippet=capture.html_snippet[:1000]
+            if capture.html_snippet
+            else None,  # store truncated for DB
             llm_response=result["llm_response"],
             field_results=result["field_results"],
             accuracy_score=result["accuracy_score"],
@@ -710,7 +742,9 @@ def compute_connector_accuracy(
         avg_accuracy = sum(scores) / len(scores) if scores else None
 
         # Per-field accuracy
-        field_stats: dict[str, dict[str, int]] = defaultdict(lambda: {"correct": 0, "incorrect": 0, "unverifiable": 0})
+        field_stats: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"correct": 0, "incorrect": 0, "unverifiable": 0}
+        )
         for r in records:
             if not r.field_results:
                 continue
@@ -722,7 +756,9 @@ def compute_connector_accuracy(
         per_field: dict[str, float | None] = {}
         for field_name, stats in field_stats.items():
             verifiable = stats["correct"] + stats["incorrect"]
-            per_field[field_name] = round(stats["correct"] / verifiable, 2) if verifiable > 0 else None
+            per_field[field_name] = (
+                round(stats["correct"] / verifiable, 2) if verifiable > 0 else None
+            )
 
         # Status
         if avg_accuracy is None:
@@ -771,7 +807,9 @@ git commit -m "feat: add connector audit core — LLM judge, page capture, accur
 In `ingestion/worker.py`, add a new task after the `check_system_health` function (after line 596):
 
 ```python
-async def audit_ingestion_sample(ctx: dict, source: str, ingestion_run_id: str | None = None) -> dict:
+async def audit_ingestion_sample(
+    ctx: dict, source: str, ingestion_run_id: str | None = None
+) -> dict:
     """Sample recent listings from an ingestion run and audit them."""
     if not settings.audit_enabled:
         return {"status": "disabled"}
@@ -836,8 +874,8 @@ async def audit_ingestion_sample(ctx: dict, source: str, ingestion_run_id: str |
 In the `WorkerSettings.functions` list (around line 601-623), add `audit_ingestion_sample`:
 
 ```python
-        # Audit tasks
-        audit_ingestion_sample,
+# Audit tasks
+(audit_ingestion_sample,)
 ```
 
 - [ ] **Step 3: Wire post-ingestion audit in scheduled ingestion functions**
@@ -903,7 +941,8 @@ async def send_connector_quality_alert(
     msg = (
         f"⚠️ <b>Connector Quality Alert</b>\n\n"
         f"🔴 <b>{html_lib.escape(source)}</b>: accuracy {accuracy:.0%} (threshold {threshold:.0%})\n"
-        f"\n".join(field_lines) + "\n\n"
+        f"\n".join(field_lines)
+        + "\n\n"
         f"Last 7d: {sample_size} listings audited\n\n"
         f"Action: check {html_lib.escape(source)} connector for HTML structure changes"
     )
@@ -1026,12 +1065,20 @@ async def _run_ingestion_for_audit(
         for connector in connectors:
             source_map = {
                 "ebay": {"ebay_sold": listings_per_product, "ebay_listings": listings_per_product},
-                "leboncoin": {"leboncoin_listings": listings_per_product, "leboncoin_sold": listings_per_product},
+                "leboncoin": {
+                    "leboncoin_listings": listings_per_product,
+                    "leboncoin_sold": listings_per_product,
+                },
                 "vinted": {"vinted_listings": listings_per_product},
             }
             limits = source_map.get(connector, {})
             try:
-                logger.info("Ingesting %s for product %s (limit %d)", connector, product_id, listings_per_product)
+                logger.info(
+                    "Ingesting %s for product %s (limit %d)",
+                    connector,
+                    product_id,
+                    listings_per_product,
+                )
                 await run_full_ingestion(product_id, limits, sources=[connector])
             except Exception as exc:
                 logger.error("Ingestion failed for %s/%s: %s", connector, product_id, exc)
@@ -1057,7 +1104,9 @@ async def _run_ingestion_for_audit(
     return results
 
 
-def _get_recent_listings(connectors: list[str], limit_per_connector: int = 100) -> dict[str, list[ListingObservation]]:
+def _get_recent_listings(
+    connectors: list[str], limit_per_connector: int = 100
+) -> dict[str, list[ListingObservation]]:
     """Fetch recent listings from DB for --skip-ingestion mode."""
     results: dict[str, list[ListingObservation]] = {}
     with SessionLocal() as db:
@@ -1097,7 +1146,9 @@ def _generate_connector_report(
         "",
         "## Summary",
         f"- Listings audited: {len(records)}",
-        f"- Overall accuracy: {accuracy:.1%}" if accuracy is not None else "- Overall accuracy: N/A",
+        f"- Overall accuracy: {accuracy:.1%}"
+        if accuracy is not None
+        else "- Overall accuracy: N/A",
         f"- Verdict: {verdict_icon} {verdict} (threshold: {threshold:.0%})",
         "",
         "## Per-Field Accuracy",
@@ -1107,7 +1158,9 @@ def _generate_connector_report(
     ]
 
     # Aggregate per-field counts
-    field_counts: dict[str, dict[str, int]] = defaultdict(lambda: {"correct": 0, "incorrect": 0, "unverifiable": 0})
+    field_counts: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"correct": 0, "incorrect": 0, "unverifiable": 0}
+    )
     for r in records:
         if not r.field_results:
             continue
@@ -1120,7 +1173,9 @@ def _generate_connector_report(
         counts = field_counts[fname]
         verifiable = counts["correct"] + counts["incorrect"]
         acc = f"{counts['correct'] / verifiable:.1%}" if verifiable > 0 else "N/A"
-        lines.append(f"| {fname} | {counts['correct']} | {counts['incorrect']} | {counts['unverifiable']} | {acc} |")
+        lines.append(
+            f"| {fname} | {counts['correct']} | {counts['incorrect']} | {counts['unverifiable']} | {acc} |"
+        )
 
     # Failure analysis
     lines.extend(["", "## Failure Analysis", ""])
@@ -1140,11 +1195,13 @@ def _generate_connector_report(
                 continue
             fd = r.field_results.get(fname, {})
             if fd.get("verdict") == "incorrect":
-                failures.append({
-                    "obs_id": r.obs_id,
-                    "expected": fd.get("expected", "?"),
-                    "extracted": fd.get("extracted", "?"),
-                })
+                failures.append(
+                    {
+                        "obs_id": r.obs_id,
+                        "expected": fd.get("expected", "?"),
+                        "extracted": fd.get("extracted", "?"),
+                    }
+                )
 
         if failures:
             lines.append("| Listing | Expected | Extracted |")
@@ -1154,7 +1211,11 @@ def _generate_connector_report(
             lines.append("")
 
     # LLM notes
-    notes = [r.llm_response.get("notes", "") for r in records if r.llm_response and r.llm_response.get("notes")]
+    notes = [
+        r.llm_response.get("notes", "")
+        for r in records
+        if r.llm_response and r.llm_response.get("notes")
+    ]
     if notes:
         lines.extend(["## LLM Notes", ""])
         for note in set(notes):
@@ -1163,15 +1224,17 @@ def _generate_connector_report(
         lines.append("")
 
     # Raw data
-    lines.extend([
-        "## Raw Data",
-        "",
-        "<details>",
-        f"<summary>Full audit results ({len(records)} listings)</summary>",
-        "",
-        "| obs_id | accuracy | " + " | ".join(sorted(field_counts.keys())) + " |",
-        "|--------|----------|" + "|".join(["---"] * len(field_counts)) + "|",
-    ])
+    lines.extend(
+        [
+            "## Raw Data",
+            "",
+            "<details>",
+            f"<summary>Full audit results ({len(records)} listings)</summary>",
+            "",
+            "| obs_id | accuracy | " + " | ".join(sorted(field_counts.keys())) + " |",
+            "|--------|----------|" + "|".join(["---"] * len(field_counts)) + "|",
+        ]
+    )
     for r in records:
         acc_str = f"{r.accuracy_score:.0%}" if r.accuracy_score is not None else "N/A"
         field_verdicts = []
@@ -1205,7 +1268,9 @@ def _generate_summary_report(
         data = all_accuracy[source]
         acc = f"{data['accuracy']:.1%}" if data["accuracy"] is not None else "N/A"
         status_icon = {"green": "🟢", "yellow": "🟡", "red": "🔴"}.get(data["status"], "❓")
-        lines.append(f"| {source} | {acc} | {data['sample_size']} | {status_icon} {data['status']} |")
+        lines.append(
+            f"| {source} | {acc} | {data['sample_size']} | {status_icon} {data['status']} |"
+        )
 
     lines.extend(["", "## Per-Field Accuracy (All Connectors)", ""])
 
@@ -1236,7 +1301,9 @@ async def main() -> None:
     args = _parse_args()
     connectors = [c.strip() for c in args.connectors.split(",")]
 
-    output_dir = Path(args.output_dir or f"reports/connector-audit-{datetime.now(UTC).strftime('%Y-%m-%d')}")
+    output_dir = Path(
+        args.output_dir or f"reports/connector-audit-{datetime.now(UTC).strftime('%Y-%m-%d')}"
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     logger.info("Starting connector audit: connectors=%s, output=%s", connectors, output_dir)
@@ -1260,7 +1327,9 @@ async def main() -> None:
                 product_ids = [str(p.product_id) for p in products]
 
         listings_by_connector = await _run_ingestion_for_audit(
-            connectors, product_ids, args.listings_per_product,
+            connectors,
+            product_ids,
+            args.listings_per_product,
         )
 
     # Audit each connector
@@ -1305,9 +1374,9 @@ async def main() -> None:
     logger.info("Summary written: %s", summary_path)
 
     # Print summary to stdout
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"Audit complete. Reports in: {output_dir}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
     for source, data in all_accuracy.items():
         acc = f"{data['accuracy']:.1%}" if data["accuracy"] is not None else "N/A"
         print(f"  {source}: {acc} ({data['status']})")
@@ -1395,14 +1464,16 @@ def get_audit_results(
     failures = []
     for r in records:
         if r.accuracy_score is not None and r.accuracy_score < settings.audit_accuracy_yellow:
-            failures.append({
-                "obs_id": r.obs_id,
-                "source": r.source,
-                "accuracy": float(r.accuracy_score),
-                "audited_at": r.audited_at.isoformat(),
-                "notes": r.llm_response.get("notes") if r.llm_response else None,
-                "field_results": r.field_results,
-            })
+            failures.append(
+                {
+                    "obs_id": r.obs_id,
+                    "source": r.source,
+                    "accuracy": float(r.accuracy_score),
+                    "audited_at": r.audited_at.isoformat(),
+                    "notes": r.llm_response.get("notes") if r.llm_response else None,
+                    "field_results": r.field_results,
+                }
+            )
 
     return {
         "period_days": days,
@@ -1471,9 +1542,7 @@ async def run_on_demand_audit(
                 query = query.filter(ListingObservation.product_id == product_id)
 
             listings = (
-                query.order_by(ListingObservation.last_seen_at.desc())
-                .limit(sample_size)
-                .all()
+                query.order_by(ListingObservation.last_seen_at.desc()).limit(sample_size).all()
             )
             for l in listings:
                 db.expunge(l)
@@ -1504,7 +1573,7 @@ async def run_on_demand_audit(
 
 Register in `WorkerSettings.functions`:
 ```python
-        run_on_demand_audit,
+(run_on_demand_audit,)
 ```
 
 - [ ] **Step 3: Include audit router in main app**
@@ -1513,6 +1582,7 @@ In `backend/main.py`, add after existing router includes (around line 51):
 
 ```python
 from backend.routers.audit import router as audit_router
+
 app.include_router(audit_router)
 ```
 
@@ -1535,24 +1605,20 @@ git commit -m "feat: add audit API endpoints and on-demand ARQ task"
 In `backend/routers/health.py`, in the `get_health_overview` function, add after the `precision` computation (around line 254), before the return statement:
 
 ```python
-    # Connector audit quality (last 7 days)
-    audit_cutoff = datetime.now(UTC) - timedelta(days=7)
-    audit_records = (
-        db.query(ConnectorAudit)
-        .filter(ConnectorAudit.audited_at >= audit_cutoff)
-        .all()
-    )
+# Connector audit quality (last 7 days)
+audit_cutoff = datetime.now(UTC) - timedelta(days=7)
+audit_records = db.query(ConnectorAudit).filter(ConnectorAudit.audited_at >= audit_cutoff).all()
 
-    connector_quality = {}
-    if audit_records:
-        from ingestion.audit import compute_connector_accuracy
+connector_quality = {}
+if audit_records:
+    from ingestion.audit import compute_connector_accuracy
 
-        connector_quality = compute_connector_accuracy(audit_records)
-        for source_data in connector_quality.values():
-            # Add last_audit timestamp
-            source_audits = [r for r in audit_records if r.source == source_data.get("source")]
-            if source_audits:
-                source_data["last_audit"] = max(r.audited_at for r in source_audits).isoformat()
+    connector_quality = compute_connector_accuracy(audit_records)
+    for source_data in connector_quality.values():
+        # Add last_audit timestamp
+        source_audits = [r for r in audit_records if r.source == source_data.get("source")]
+        if source_audits:
+            source_data["last_audit"] = max(r.audited_at for r in source_audits).isoformat()
 ```
 
 Add `connector_quality` to the return dict:

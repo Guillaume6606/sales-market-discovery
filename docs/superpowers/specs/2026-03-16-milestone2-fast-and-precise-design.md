@@ -92,7 +92,7 @@ Final score = `sum(weight * sub_score) * 100`, yielding 0-100.
         "pmn_confidence": {"raw": 0.78, "weighted": 11.7},
         "seller_rating": {"raw": 0.90, "weighted": 9.0},
         "llm": {"raw": 0.5, "weighted": 2.5},
-    }
+    },
 }
 ```
 

@@ -1,4 +1,4 @@
-"""Vinted connector backed by the ``vinted-scraper`` REST API package."""
+"""Vinted connector backed by the catalogue API and public item pages."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-import httpx
+from curl_cffi.requests.exceptions import RequestException
 from loguru import logger
 from redis.asyncio import Redis
 
-from ingestion.connectors.vinted_transport import ReliableVintedScraper
+from ingestion.connectors.vinted_transport import ReliableVintedScraper, VintedHTTPError
 from libs.common.condition import normalize_condition
 from libs.common.cooldown import set_source_cooldown, source_cooldown_active
 from libs.common.models import Listing
@@ -35,10 +35,9 @@ def _get_redis() -> Redis:
 
 
 class VintedAPIConnector:
-    """Wrapper around ``AsyncVintedScraper`` that returns project ``Listing`` models.
+    """Wrapper around ``ReliableVintedScraper`` that returns project ``Listing`` models.
 
-    The ``vinted-scraper`` package calls ``/api/v2/catalog/items`` with automatic
-    cookie management via ``httpx``. Access remains subject to Vinted protection.
+    Access remains subject to Vinted protection.
     """
 
     BASE_URL = "https://www.vinted.fr"
@@ -73,18 +72,18 @@ class VintedAPIConnector:
             config["proxy"] = settings.scraping_proxy_url
         async with ReliableVintedScraper(self.BASE_URL, config=config) as scraper:
             try:
-                scraper.session_cookie = await scraper.refresh_cookie()
+                await scraper.refresh_cookie()
                 yield scraper
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code in {401, 403, 429}:
+            except VintedHTTPError as exc:
+                if exc.status_code in {401, 403, 429}:
                     await self._start_cooldown()
                 raise
 
     @staticmethod
     def _failure_reason(exc: Exception) -> str:
-        if isinstance(exc, httpx.HTTPStatusError):
-            return f"HTTP {exc.response.status_code}"
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, VintedHTTPError):
+            return f"HTTP {exc.status_code}"
+        if isinstance(exc, RequestException):
             return type(exc).__name__
         if isinstance(exc, RuntimeError) and str(exc).startswith("Vinted cooldown"):
             return "cooldown after access denial or rate limit"
@@ -118,9 +117,7 @@ class VintedAPIConnector:
                 items = await scraper.search(params)
 
                 for item in items:
-                    # VintedItem exposes json_data with the raw API dict
-                    raw = getattr(item, "json_data", None) or {}
-                    listing = self._map_item_to_listing(raw)
+                    listing = self._map_item_to_listing(item)
                     if listing:
                         results.append(listing)
                         if len(results) >= limit:
@@ -134,23 +131,12 @@ class VintedAPIConnector:
         return results
 
     async def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | None:
-        """Fetch detailed data for a single Vinted listing.
+        """Fetch description and photo for a single Vinted listing from its public page.
 
-        Uses ``AsyncVintedScraper.item()`` with cookie-based authentication.
         Vinted items are always shipped (``local_pickup_only=False``) and
-        offers are always enabled (``negotiation_enabled=True``).
-
-        Args:
-            listing_id: The Vinted item ID (numeric string).
-            obs_id: The observation ID to associate with the detail record.
-
-        Returns:
-            A populated ``ListingDetail`` or ``None`` if the fetch fails.
-
-        Note:
-            The ``/api/v2/items/:id`` endpoint may return 403 after a few
-            requests due to DataDome rate limiting.  Failures are logged and
-            ``None`` is returned rather than raising.
+        offers are always enabled (``negotiation_enabled=True``). Posting date,
+        seller age and counters are not exposed on the public page. Failures
+        are logged and ``None`` is returned rather than raising.
         """
         from libs.common.models import ListingDetail
 
@@ -164,47 +150,15 @@ class VintedAPIConnector:
         if item is None:
             return None
 
-        description: str | None = item.description or None
-
-        # Collect photo URLs from the photos list (prefer full_size_url, fall back to url)
-        photo_urls: list[str] = []
-        for photo in item.photos or []:
-            url = photo.full_size_url or photo.url
-            if url:
-                photo_urls.append(url)
-
-        # original_posted_at — not directly on VintedItem; fall back to json_data
-        original_posted_at: datetime | None = None
-        raw_created = (item.json_data or {}).get("created_at_ts") or (item.json_data or {}).get(
-            "created_at"
-        )
-        if raw_created:
-            try:
-                if isinstance(raw_created, (int, float)):
-                    original_posted_at = datetime.fromtimestamp(raw_created, tz=UTC)
-                else:
-                    original_posted_at = datetime.fromisoformat(
-                        str(raw_created).replace("Z", "+00:00")
-                    )
-            except (ValueError, TypeError, OSError):
-                pass
-
-        # Seller info from VintedUser
-        seller_account_age_days: int | None = None
-        seller_transaction_count: int | None = None
-
-        favourite_count = item.favourite_count
-        view_count = item.view_count
-
         return ListingDetail(
             obs_id=obs_id,
-            description=description,
-            photo_urls=photo_urls,
-            original_posted_at=original_posted_at,
-            seller_account_age_days=seller_account_age_days,
-            seller_transaction_count=seller_transaction_count,
-            view_count=view_count,
-            favorite_count=favourite_count,
+            description=item["description"],
+            photo_urls=item["photo_urls"],
+            original_posted_at=None,
+            seller_account_age_days=None,
+            seller_transaction_count=None,
+            view_count=None,
+            favorite_count=None,
             local_pickup_only=False,  # Vinted is always shipped
             negotiation_enabled=True,  # Vinted always allows offers
         )
@@ -227,9 +181,11 @@ class VintedAPIConnector:
         if data.get("is_closed") or data.get("is_reserved"):
             return None
 
-        condition_raw = data.get("status") or None
+        item_box = data.get("item_box") or {}
+        box_condition = str(item_box.get("second_line") or "").rsplit("·", 1)[-1].strip()
+        condition_raw = data.get("status") or box_condition or None
         location = data.get("localization") or None
-        brand = data.get("brand_title") or None
+        brand = data.get("brand_title") or item_box.get("first_line") or None
         size = data.get("size_title") or None
         color = data.get("color1") or None
 
