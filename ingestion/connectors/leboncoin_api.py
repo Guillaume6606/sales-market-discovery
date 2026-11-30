@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from time import monotonic
@@ -47,7 +48,11 @@ def _denial_status(exc: Exception) -> int | None:
 
 
 def _proxy_from_settings() -> lbc.Proxy | None:
-    """Build an ``lbc.Proxy`` from ``SCRAPING_PROXY_URL`` if configured."""
+    """Build an ``lbc.Proxy`` from ``SCRAPING_PROXY_URL`` if configured.
+
+    With ``SCRAPING_PROXY_SESSION_SUFFIX`` each call gets its own proxy session,
+    so one client keeps one exit IP and a rebuilt client gets a new one.
+    """
     url = settings.scraping_proxy_url
     if not url:
         return None
@@ -57,11 +62,12 @@ def _proxy_from_settings() -> lbc.Proxy | None:
     if not parts.hostname or not parts.port:
         logger.warning("SCRAPING_PROXY_URL is set but missing host or port — ignoring")
         return None
+    suffix = settings.scraping_proxy_session_suffix.replace("{session}", secrets.token_hex(4))
     return lbc.Proxy(
         host=parts.hostname,
         port=parts.port,
         username=unquote(parts.username) if parts.username else None,
-        password=unquote(parts.password) if parts.password else None,
+        password=unquote(parts.password) + suffix if parts.password else None,
         scheme=parts.scheme or "http",
     )
 
@@ -72,7 +78,9 @@ class LeBonCoinAPIConnector:
     MAX_PAGE_SIZE = 35
     MAX_PAGES = 10
     SOURCE = "leboncoin"
+    DETAIL_SOURCE = "leboncoin_detail"
     _cooldown_until = 0.0
+    _detail_cooldown_until = 0.0
 
     def __init__(
         self,
@@ -91,20 +99,30 @@ class LeBonCoinAPIConnector:
         self._scraping_utils = ScrapingUtils()
 
     @classmethod
-    async def _cooldown_active(cls) -> bool:
+    async def _cooldown_active(cls, *, detail: bool = False) -> bool:
+        """Search cooldown pauses everything; the detail cooldown pauses detail fetches only."""
         if monotonic() < cls._cooldown_until:
             return True
+        if detail and monotonic() < cls._detail_cooldown_until:
+            return True
         try:
-            return await source_cooldown_active(_get_redis(), cls.SOURCE)
+            if await source_cooldown_active(_get_redis(), cls.SOURCE):
+                return True
+            return detail and await source_cooldown_active(_get_redis(), cls.DETAIL_SOURCE)
         except Exception as exc:  # noqa: BLE001
             logger.warning("LeBonCoin cooldown lookup failed: {}", type(exc).__name__)
             return False
 
     @classmethod
-    async def _start_cooldown(cls) -> None:
-        cls._cooldown_until = monotonic() + COOLDOWN_SECONDS
+    async def _start_cooldown(cls, *, detail: bool = False) -> None:
+        if detail:
+            cls._detail_cooldown_until = monotonic() + COOLDOWN_SECONDS
+        else:
+            cls._cooldown_until = monotonic() + COOLDOWN_SECONDS
         try:
-            await set_source_cooldown(_get_redis(), cls.SOURCE, COOLDOWN_SECONDS)
+            await set_source_cooldown(
+                _get_redis(), cls.DETAIL_SOURCE if detail else cls.SOURCE, COOLDOWN_SECONDS
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("LeBonCoin cooldown persistence failed: {}", type(exc).__name__)
 
@@ -261,13 +279,13 @@ class LeBonCoinAPIConnector:
         """
         from libs.common.models import ListingDetail
 
-        if await self._cooldown_active():
+        if await self._cooldown_active(detail=True):
             return None
         try:
             ad = await self._call("get_ad", listing_id)
         except Exception as exc:
             if _denial_status(exc) is not None:
-                await self._start_cooldown()
+                await self._start_cooldown(detail=True)
             logger.warning("LeBonCoin detail fetch failed: {}", type(exc).__name__)
             return None
 
@@ -299,7 +317,7 @@ class LeBonCoinAPIConnector:
         try:
             user = (
                 None
-                if await self._cooldown_active()
+                if await self._cooldown_active(detail=True)
                 else await asyncio.to_thread(getattr, ad, "user")
             )
             registered_at_str = getattr(user, "registered_at", None)
@@ -308,7 +326,7 @@ class LeBonCoinAPIConnector:
                 seller_account_age_days = (datetime.now(UTC) - reg_dt).days
         except Exception as exc:
             if _denial_status(exc) is not None:
-                await self._start_cooldown()
+                await self._start_cooldown(detail=True)
             logger.debug("LeBonCoin user profile fetch failed: {}", type(exc).__name__)
 
         # LBC does not expose negotiation/pickup flags in the public API

@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # Scraping proxy (rotating residential, format: http://user:pass@host:port)
     scraping_proxy_url: str | None = None
+    # Appended to the proxy password per client; {session} is a random id (pins one exit IP)
+    scraping_proxy_session_suffix: str = ""
 
     # LLM Configuration (Gemini via Vertex AI)
     gemini_api_key: str | None = None
