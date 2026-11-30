@@ -17,6 +17,7 @@ def offline_connector_cooldown(monkeypatch):
     monkeypatch.setattr(vinted_api.VintedAPIConnector, "_cooldown_until", 0.0)
     monkeypatch.setattr(leboncoin_api, "_get_redis", lambda: redis)
     monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_cooldown_until", 0.0)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_detail_cooldown_until", 0.0)
 
 
 @pytest.fixture

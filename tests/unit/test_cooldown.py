@@ -236,12 +236,13 @@ async def test_leboncoin_detail_denial_blocks_subsequent_request(
             return Ad()
 
     monkeypatch.setattr(leboncoin_api, "_get_redis", lambda: redis)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_detail_cooldown_until", 0.0)
     connector = leboncoin_api.LeBonCoinAPIConnector(client=Client())
 
     first = await connector.fetch_detail("123", 1)
     assert (first is None) == (denial_at == "detail")
-    assert redis.store["ingestion:cooldown:leboncoin"][1] == 300
-    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_cooldown_until", 0.0)
+    assert redis.store["ingestion:cooldown:leboncoin_detail"][1] == 300
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_detail_cooldown_until", 0.0)
     assert await connector.fetch_detail("123", 1) is None
     assert calls == (["detail"] if denial_at == "detail" else ["detail", "profile"])
 
@@ -301,6 +302,7 @@ async def test_leboncoin_detail_wrapper_returns_payload_to_orchestrator(monkeypa
 
     client = SimpleNamespace(get_ad=lambda _: SimpleNamespace(user=None))
     monkeypatch.setattr(leboncoin_api.lbc, "Client", lambda **kwargs: client)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_detail_cooldown_until", 0.0)
     monkeypatch.setattr(detail_fetch.settings, "detail_fetch_enabled", True)
     monkeypatch.setitem(detail_fetch.RATE_LIMITS, "leboncoin", 0)
 

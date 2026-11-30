@@ -1,5 +1,6 @@
 """Regression tests for connector reliability fixes (eBay rating, LBC paging, Vinted condition)."""
 
+import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -329,3 +330,65 @@ async def test_leboncoin_detail_denial_retries_on_a_fresh_proxy_session(monkeypa
     assert detail.description == "Très bon état"
     assert len(clients) == 2
     assert redis.keys == {}
+
+
+def test_leboncoin_proxy_pins_one_exit_ip_per_client(monkeypatch) -> None:
+    from ingestion.connectors import leboncoin_api
+
+    monkeypatch.setattr(
+        leboncoin_api.settings, "scraping_proxy_url", "http://user:pa%40ss@proxy.test:1234"
+    )
+    monkeypatch.setattr(leboncoin_api.settings, "scraping_proxy_session_suffix", "")
+    assert leboncoin_api._proxy_from_settings().password == "pa@ss"
+
+    monkeypatch.setattr(
+        leboncoin_api.settings, "scraping_proxy_session_suffix", "_session-{session}_lifetime-10m"
+    )
+    first = leboncoin_api._proxy_from_settings().password
+    second = leboncoin_api._proxy_from_settings().password
+    assert re.fullmatch(r"pa@ss_session-[0-9a-f]{8}_lifetime-10m", first)
+    assert first != second
+
+
+async def test_leboncoin_detail_denial_does_not_block_searches(monkeypatch) -> None:
+    from lbc.exceptions import DatadomeError
+
+    from ingestion.connectors import leboncoin_api
+
+    redis = _CooldownRedis()
+    detail_calls: list[str] = []
+
+    class Client:
+        def get_ad(self, listing_id: str) -> Any:
+            detail_calls.append(listing_id)
+            raise DatadomeError("Access blocked by Datadome")
+
+        def search(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(ads=[])
+
+    monkeypatch.setattr(leboncoin_api, "_get_redis", lambda: redis)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_cooldown_until", 0.0)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_detail_cooldown_until", 0.0)
+    connector = leboncoin_api.LeBonCoinAPIConnector(client=Client())
+
+    assert await connector.fetch_detail("1", 1) is None
+    assert redis.keys == {"ingestion:cooldown:leboncoin_detail": 300}
+    assert await connector.fetch_detail("2", 2) is None
+    assert detail_calls == ["1"]
+    assert await connector.search_items(keyword="test") == []
+
+
+async def test_leboncoin_search_cooldown_also_pauses_details(monkeypatch) -> None:
+    from ingestion.connectors import leboncoin_api
+
+    redis = _CooldownRedis()
+    await redis.set("ingestion:cooldown:leboncoin", "blocked", ex=300)
+    monkeypatch.setattr(leboncoin_api, "_get_redis", lambda: redis)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_cooldown_until", 0.0)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_detail_cooldown_until", 0.0)
+
+    def forbidden(listing_id: str) -> Any:
+        raise AssertionError("No marketplace requests allowed during cooldown")
+
+    connector = leboncoin_api.LeBonCoinAPIConnector(client=SimpleNamespace(get_ad=forbidden))
+    assert await connector.fetch_detail("1", 1) is None

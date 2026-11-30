@@ -109,7 +109,7 @@ class LeBonCoinConnector:
         from ingestion.connectors.leboncoin_api import LeBonCoinAPIConnector
         from libs.common.models import ListingDetail  # noqa: F401 — ensure type is resolvable
 
-        if await LeBonCoinAPIConnector._cooldown_active():
+        if await LeBonCoinAPIConnector._cooldown_active(detail=True):
             return None
         api = await asyncio.to_thread(LeBonCoinAPIConnector)
         return await api.fetch_detail(listing_id, obs_id)
