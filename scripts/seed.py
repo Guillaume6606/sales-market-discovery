@@ -5,7 +5,7 @@ Usage:
     API_URL=http://localhost:8000 python scripts/seed.py
     uv run python scripts/seed.py --products-only     # skip alert rules
     uv run python scripts/seed.py --rules-only        # skip products
-    uv run python scripts/seed.py --catalog pilot-lenses [--activate] [--scan-interval 60]
+    uv run python scripts/seed.py --catalog pilot-lenses [--activate] [--scan-interval 120]
         [--identity-via-db]
 
 Safe to re-run: existing categories/products/rules (matched by name) are left untouched.
@@ -32,7 +32,7 @@ if __package__ in (None, ""):
 from scripts.seed_catalogs import CATALOG_PROVIDERS, CATALOGS, CatalogProduct  # noqa: E402
 
 API_URL = os.environ.get("API_URL", "http://localhost:8000")
-DEFAULT_SCAN_INTERVAL_MINUTES = 60
+DEFAULT_SCAN_INTERVAL_MINUTES = 120
 
 # Starter set: liquid on eBay, 100-500 EUR, identifiable, condition-stable.
 # See docs/BUSINESS_ROADMAP.md section 5 for the selection criteria.

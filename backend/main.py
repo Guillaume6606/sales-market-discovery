@@ -328,7 +328,7 @@ class ProductTemplateCreate(BaseModel):
     words_to_avoid: list[str] | None = None
     required_tokens: list[str] | None = None
     excluded_tokens: list[str] | None = None
-    ingestion_interval_minutes: int = Field(default=60, ge=5, le=1440)
+    ingestion_interval_minutes: int = Field(default=120, ge=5, le=1440)
     enable_llm_validation: bool = False
     is_active: bool = True
 
