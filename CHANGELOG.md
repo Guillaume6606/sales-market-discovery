@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Production recovery (2026-11-30)
 - Halved scan frequency: the default product scan interval goes from 60 to 120 minutes (API, Product Setup form and catalog seed); existing products are updated through the API.
 - Vinted: search moved to `api.vinted.fr/svc-catalogue/items` and rejects non-browser TLS fingerprints (0 successful run since 2026-09-14). The transport now uses `curl_cffi` Chrome impersonation, reads condition and brand from `item_box`, and takes listing details (description, one photo) from the public item page. Dropped the `vinted-scraper` dependency.
+- LeBonCoin: listing-detail fetches use the same bounded fresh-session retry as searches; a single denied detail no longer starts the shared cooldown (0 of 27 details were fetched on the first production run).
 - LeBonCoin: upgrade `lbc` 1.1.2 → 1.2.1 (1.1.2 was rejected by DataDome on every request since 2026-11-23) and retry a denied search on a fresh rotating-proxy session, twice at most, before starting the shared cooldown.
 
 ### Revenue pilot

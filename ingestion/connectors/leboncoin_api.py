@@ -164,7 +164,7 @@ class LeBonCoinAPIConnector:
             filters["page"] = page
 
             try:
-                raw_response = await self._search_page(filters)
+                raw_response = await self._call("search", **filters)
             except Exception as exc:
                 denied_status = _denial_status(exc)
                 if denied_status is not None:
@@ -194,18 +194,18 @@ class LeBonCoinAPIConnector:
 
         return results
 
-    async def _search_page(self, filters: dict[str, Any]) -> Any:
-        """Run one search; a denial behind a rotating proxy is retried on a new session."""
+    async def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """Call the SDK; a denial behind a rotating proxy is retried on a new session."""
         retries = PROXY_DENIAL_RETRIES if self._proxy is not None else 0
         for attempt in range(retries + 1):
             try:
-                return await asyncio.to_thread(self._client.search, **filters)
+                return await asyncio.to_thread(getattr(self._client, method), *args, **kwargs)
             except Exception as exc:
                 if _denial_status(exc) is None or attempt == retries:
                     raise
                 logger.warning("LeBonCoin denial, retrying on a fresh proxy session")
                 self._client = await asyncio.to_thread(lbc.Client, proxy=self._proxy, max_retries=0)
-        raise RuntimeError("LeBonCoin search exhausted retries")
+        raise RuntimeError("LeBonCoin request exhausted retries")
 
     def _map_ad_to_listing(self, ad: Any) -> Listing | None:
         ad_data = self._ad_to_dict(ad)
@@ -264,7 +264,7 @@ class LeBonCoinAPIConnector:
         if await self._cooldown_active():
             return None
         try:
-            ad = await asyncio.to_thread(self._client.get_ad, listing_id)
+            ad = await self._call("get_ad", listing_id)
         except Exception as exc:
             if _denial_status(exc) is not None:
                 await self._start_cooldown()

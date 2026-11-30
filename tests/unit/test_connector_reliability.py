@@ -293,3 +293,39 @@ async def test_leboncoin_cooldown_starts_only_after_proxy_retries_are_exhausted(
         await connector.search_items(keyword="test")
     assert len(bootstraps) == 3
     assert redis.keys == {"ingestion:cooldown:leboncoin": 300}
+
+
+async def test_leboncoin_detail_denial_retries_on_a_fresh_proxy_session(monkeypatch) -> None:
+    from lbc.exceptions import DatadomeError
+
+    from ingestion.connectors import leboncoin_api
+
+    redis = _CooldownRedis()
+    outcomes: list[Any] = [
+        DatadomeError("Access blocked by Datadome"),
+        SimpleNamespace(body="Très bon état", images=[], user=None),
+    ]
+    clients: list[Any] = []
+
+    class Client:
+        def __init__(self, **kwargs: Any) -> None:
+            clients.append(self)
+
+        def get_ad(self, listing_id: str) -> Any:
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    monkeypatch.setattr(leboncoin_api.lbc, "Client", Client)
+    monkeypatch.setattr(
+        leboncoin_api.settings, "scraping_proxy_url", "http://user:pass@proxy.test:1234"
+    )
+    monkeypatch.setattr(leboncoin_api, "_get_redis", lambda: redis)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_cooldown_until", 0.0)
+
+    detail = await leboncoin_api.LeBonCoinAPIConnector().fetch_detail("123", 1)
+    assert detail is not None
+    assert detail.description == "Très bon état"
+    assert len(clients) == 2
+    assert redis.keys == {}
