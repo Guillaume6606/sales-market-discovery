@@ -62,7 +62,7 @@ def test_pilot_catalog_creates_inactive_lbc_ebay_products_with_default_interval(
     for product in backend.products:
         assert product["is_active"] is False
         assert product["providers"] == ["leboncoin", "ebay"]
-        assert product["ingestion_interval_minutes"] == 60
+        assert product["ingestion_interval_minutes"] == 120
         assert product["enable_llm_validation"] is False
         assert "estimates" in product["description"]
     assert {c["name"] for c in backend.categories} == {"Photo Lenses"}

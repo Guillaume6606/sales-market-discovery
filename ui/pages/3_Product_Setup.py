@@ -218,7 +218,7 @@ if mode == "Create New Product" or (mode == "Edit Existing Product" and selected
             "Scan interval (minutes)",
             min_value=5,
             max_value=1440,
-            value=int((selected_product or {}).get("ingestion_interval_minutes", 60)),
+            value=int((selected_product or {}).get("ingestion_interval_minutes", 120)),
             step=5,
             key=f"pf_interval_{form_key}",
         )
