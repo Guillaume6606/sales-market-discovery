@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Production recovery (2026-11-30)
+- LeBonCoin: upgrade `lbc` 1.1.2 → 1.2.1 (1.1.2 was rejected by DataDome on every request since 2026-11-23) and retry a denied search on a fresh rotating-proxy session, twice at most, before starting the shared cooldown.
+
 ### Revenue pilot
 - Fixed the operator journey end to end: Product Setup loads the selected product, manual triggers honor the chosen providers and report queue failures (503), alert events on Alerts and Home identify the listing and delivery status, Listing Explorer counts and sorts with score filters, Discovery tolerates missing trends, selectors work by id, feedback `updated_at` is stamped, and listing reviews no longer assume free shipping.
 - Added an optional home ingestion worker (`WORKER_ROLE`, `REMOTE_PROVIDERS`, `arq:queue:remote`, `/health/workers`, `docker-compose.home.yml`, tailnet-only db/redis gateway) to ingest LeBonCoin from a residential connection; defaults unchanged. See `docs/home-worker.md`.
