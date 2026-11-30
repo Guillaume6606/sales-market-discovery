@@ -244,3 +244,59 @@ async def test_leboncoin_bootstrap_runs_off_event_loop(monkeypatch) -> None:
     assert await leboncoin_api.fetch_leboncoin_api_listings("test") == []
     assert len(bootstrap_threads) == 1
     assert bootstrap_threads[0] != caller_thread
+
+
+class _CooldownRedis:
+    def __init__(self) -> None:
+        self.keys: dict[str, int | None] = {}
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.keys[key] = ex
+
+    async def exists(self, key: str) -> int:
+        return int(key in self.keys)
+
+
+def _leboncoin_with_proxy(
+    monkeypatch, statuses: list[int]
+) -> tuple[Any, list[int], _CooldownRedis]:
+    from ingestion.connectors import leboncoin_api
+
+    bootstraps: list[int] = []
+    redis = _CooldownRedis()
+
+    class Session:
+        def request(self, **kwargs):
+            status = statuses.pop(0)
+            return SimpleNamespace(ok=status == 200, status_code=status, json=lambda: {"ads": []})
+
+    def bootstrap(*args, **kwargs):
+        bootstraps.append(1)
+        return Session()
+
+    monkeypatch.setattr(leboncoin_api.lbc.Client, "_init_session", bootstrap)
+    monkeypatch.setattr(
+        leboncoin_api.settings, "scraping_proxy_url", "http://user:pass@proxy.test:1234"
+    )
+    monkeypatch.setattr(leboncoin_api, "_get_redis", lambda: redis)
+    monkeypatch.setattr(leboncoin_api.LeBonCoinAPIConnector, "_cooldown_until", 0.0)
+    return leboncoin_api, bootstraps, redis
+
+
+async def test_leboncoin_denial_retries_on_a_fresh_proxy_session(monkeypatch) -> None:
+    leboncoin_api, bootstraps, redis = _leboncoin_with_proxy(monkeypatch, [403, 200])
+    connector = leboncoin_api.LeBonCoinAPIConnector()
+    assert await connector.search_items(keyword="test") == []
+    assert len(bootstraps) == 2
+    assert redis.keys == {}
+
+
+async def test_leboncoin_cooldown_starts_only_after_proxy_retries_are_exhausted(
+    monkeypatch,
+) -> None:
+    leboncoin_api, bootstraps, redis = _leboncoin_with_proxy(monkeypatch, [403, 403, 403, 200])
+    connector = leboncoin_api.LeBonCoinAPIConnector()
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        await connector.search_items(keyword="test")
+    assert len(bootstraps) == 3
+    assert redis.keys == {"ingestion:cooldown:leboncoin": 300}

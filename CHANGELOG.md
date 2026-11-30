@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Production recovery (2026-11-30)
+- LeBonCoin: upgrade `lbc` 1.1.2 → 1.2.1 (1.1.2 was rejected by DataDome on every request since 2026-11-23) and retry a denied search on a fresh rotating-proxy session, twice at most, before starting the shared cooldown.
+
 ### Production reliability
 - Build and run frozen, non-editable dependencies; retain writable worker reports and use ARQ's built-in heartbeat. Deployment now backs up the database before migration and rejects unsafe quick deployments.
 - Distinguish successful ingestion, empty results and failures; bound LeBonCoin pagination and persist source-denial cooldowns across workers, including detail requests.
