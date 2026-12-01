@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Production recovery (2026-11-30)
+- LeBonCoin: a denied request is retried on a new proxy session. Since the sticky-session change the retry reused the denied exit IP, so all 3 attempts failed together (14 failed scheduled runs out of 42 on 2026-12-01, none recovered by a retry).
 - Scheduler: LeBonCoin enqueues at most 2 due products per 5-minute tick, longest-waiting first, and a product whose last run failed is retried after 15 minutes instead of its full interval. Scanning all 6 products in the same seconds ended in a denial on every scheduled cycle (7 failed runs out of 18 on 2026-12-01).
 - Halved scan frequency: the default product scan interval goes from 60 to 120 minutes (API, Product Setup form and catalog seed); existing products are updated through the API.
 - Vinted: search moved to `api.vinted.fr/svc-catalogue/items` and rejects non-browser TLS fingerprints (0 successful run since 2026-09-14). The transport now uses `curl_cffi` Chrome impersonation, reads condition and brand from `item_box`, and takes listing details (description, one photo) from the public item page. Dropped the `vinted-scraper` dependency.
