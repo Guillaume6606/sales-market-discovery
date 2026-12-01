@@ -44,39 +44,60 @@ async def ping(ctx: dict) -> None:
     logger.info("Worker alive.")
 
 
-def ingestion_is_due(last_attempt: datetime | None, interval_minutes: int, now: datetime) -> bool:
+FAILED_RUN_RETRY_MINUTES = 15
+MAX_PRODUCTS_PER_TICK = {"leboncoin": 2}
+
+
+def ingestion_is_due(
+    last_attempt: datetime | None,
+    interval_minutes: int,
+    now: datetime,
+    *,
+    failed: bool = False,
+) -> bool:
     if last_attempt is None:
         return True
     if last_attempt.tzinfo is None:
         last_attempt = last_attempt.replace(tzinfo=UTC)
+    if failed:
+        interval_minutes = min(interval_minutes, FAILED_RUN_RETRY_MINUTES)
     return last_attempt + timedelta(minutes=max(5, interval_minutes)) <= now
 
 
 def _active_product_ids(provider: str | None = None) -> list[str]:
+    """Active products, restricted to those due on ``provider``, longest-waiting first."""
     with SessionLocal() as db:
         products = db.query(ProductTemplate).filter(ProductTemplate.is_active.is_(True)).all()
-        ids = []
+        if provider is None:
+            return [str(product.product_id) for product in products]
+        now = datetime.now(UTC)
+        due: list[tuple[datetime, str]] = []
         for product in products:
-            if provider and product.providers and provider not in product.providers:
+            if product.providers and provider not in product.providers:
                 continue
-            if provider:
-                latest = (
-                    db.query(IngestionRun.started_at)
-                    .filter(
-                        IngestionRun.product_id == product.product_id,
-                        IngestionRun.source == provider,
-                    )
-                    .order_by(IngestionRun.started_at.desc())
-                    .first()
+            latest = (
+                db.query(IngestionRun.started_at, IngestionRun.status)
+                .filter(
+                    IngestionRun.product_id == product.product_id,
+                    IngestionRun.source == provider,
                 )
-                if not ingestion_is_due(
-                    latest[0] if latest else None,
-                    product.ingestion_interval_minutes,
-                    datetime.now(UTC),
-                ):
-                    continue
-            ids.append(str(product.product_id))
-        return ids
+                .order_by(IngestionRun.started_at.desc())
+                .first()
+            )
+            last_attempt = latest[0] if latest else None
+            if not ingestion_is_due(
+                last_attempt,
+                product.ingestion_interval_minutes,
+                now,
+                failed=bool(latest and latest[1] == "error"),
+            ):
+                continue
+            if last_attempt is None:
+                last_attempt = datetime.min.replace(tzinfo=UTC)
+            elif last_attempt.tzinfo is None:
+                last_attempt = last_attempt.replace(tzinfo=UTC)
+            due.append((last_attempt, str(product.product_id)))
+        return [product_id for _, product_id in sorted(due)]
 
 
 async def _forward_to_remote(ctx: dict, function: str, *args: Any, **kwargs: Any) -> dict:
@@ -104,7 +125,7 @@ async def scheduled_source_ingestion(ctx: dict, source: str) -> dict:
     if await source_cooldown_active(pool, source):
         return {"status": "cooldown", "source": source}
     results = {}
-    for product_id in _active_product_ids(source):
+    for product_id in _active_product_ids(source)[: MAX_PRODUCTS_PER_TICK.get(source)]:
         job = await pool.enqueue_job(
             "ingest_scheduled_product", product_id, source, _job_id=f"ingest:{source}:{product_id}"
         )

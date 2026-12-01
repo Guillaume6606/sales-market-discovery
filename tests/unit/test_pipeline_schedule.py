@@ -11,6 +11,14 @@ def test_source_is_due_when_interval_elapsed():
     assert worker.ingestion_is_due(None, 15, now)
 
 
+def test_failed_run_is_retried_before_the_product_interval():
+    now = datetime.now(UTC)
+    assert not worker.ingestion_is_due(now - timedelta(minutes=16), 120, now)
+    assert worker.ingestion_is_due(now - timedelta(minutes=16), 120, now, failed=True)
+    assert not worker.ingestion_is_due(now - timedelta(minutes=14), 120, now, failed=True)
+    assert not worker.ingestion_is_due(now - timedelta(minutes=6), 10, now, failed=True)
+
+
 def test_partial_pipeline_failure_is_not_success():
     assert hasattr(ingestion, "pipeline_status")
     assert ingestion.pipeline_status({"ebay_listings": {"status": "error"}}) == "error"
@@ -53,6 +61,16 @@ async def test_scheduler_reports_duplicate_enqueue_as_already_queued(monkeypatch
     pool.enqueue_job.return_value = None
     result = await worker.scheduled_source_ingestion({"redis": pool}, "ebay")
     assert result["product"] == "already_queued"
+
+
+async def test_scheduler_spreads_leboncoin_products_across_ticks(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(worker, "_active_product_ids", lambda source: ["a", "b", "c", "d"])
+    pool = AsyncMock()
+    pool.exists.return_value = 0
+    assert list(await worker.scheduled_source_ingestion({"redis": pool}, "leboncoin")) == ["a", "b"]
+    assert len(await worker.scheduled_source_ingestion({"redis": pool}, "ebay")) == 4
 
 
 async def test_scheduler_does_not_enqueue_during_provider_cooldown(monkeypatch):
