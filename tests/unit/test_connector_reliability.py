@@ -285,6 +285,19 @@ async def test_leboncoin_denial_retries_on_a_fresh_proxy_session(monkeypatch) ->
     assert redis.keys == {}
 
 
+async def test_leboncoin_retry_leaves_the_denied_sticky_proxy_session(monkeypatch) -> None:
+    leboncoin_api, bootstraps, _ = _leboncoin_with_proxy(monkeypatch, [403, 200])
+    monkeypatch.setattr(
+        leboncoin_api.settings, "scraping_proxy_session_suffix", "_session-{session}_lifetime-10m"
+    )
+    connector = leboncoin_api.LeBonCoinAPIConnector()
+    denied_session = connector._proxy.password
+    assert await connector.search_items(keyword="test") == []
+    assert len(bootstraps) == 2
+    assert connector._proxy.password != denied_session
+    assert connector._client.proxy is connector._proxy
+
+
 async def test_leboncoin_cooldown_starts_only_after_proxy_retries_are_exhausted(
     monkeypatch,
 ) -> None:

@@ -90,6 +90,7 @@ class LeBonCoinAPIConnector:
     ) -> None:
         # Allow dependency injection for easier testing while still supporting proxy configuration.
         self._proxy: lbc.Proxy | None = None
+        self._proxy_from_settings = client is None and proxy is None
         if client is not None:
             self._client = client
         else:
@@ -222,6 +223,8 @@ class LeBonCoinAPIConnector:
                 if _denial_status(exc) is None or attempt == retries:
                     raise
                 logger.warning("LeBonCoin denial, retrying on a fresh proxy session")
+                if self._proxy_from_settings:
+                    self._proxy = _proxy_from_settings()
                 self._client = await asyncio.to_thread(lbc.Client, proxy=self._proxy, max_retries=0)
         raise RuntimeError("LeBonCoin request exhausted retries")
 
