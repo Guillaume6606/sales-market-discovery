@@ -16,6 +16,7 @@ NC := \033[0m
 
 DC := docker-compose
 DC_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
+DC_HOME := docker compose -f docker-compose.home.yml
 
 # Load deploy config if present
 -include .deploy.env
@@ -53,6 +54,9 @@ help: ## Show this help message
 	@echo ""
 	@echo "$(GREEN)Deployment (VPS):$(NC)"
 	@grep -hE '^(deploy|remote-|backup|setup-vps|telegram-|caddy-).*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-28s$(NC) %s\n", $$1, $$2}'
+	@echo ""
+	@echo "$(GREEN)Home ingestion worker:$(NC)"
+	@grep -hE '^home-.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(CYAN)%-28s$(NC) %s\n", $$1, $$2}'
 
 # =============================================================================
 # Development
@@ -80,9 +84,10 @@ test-v: ## Run unit tests (verbose)
 
 test-smoke: ## Run smoke tests inside Docker (real APIs + container health)
 	docker-compose run --rm \
+		-e UV_CACHE_DIR=/tmp/uv-cache \
 		-v $(PWD)/tests:/app/tests \
 		ingestion \
-		uv run --with pytest --with pytest-asyncio --with httpx \
+		uv run --no-sync --with pytest --with pytest-asyncio --with httpx \
 		pytest tests/smoke/ -v --tb=short -x
 
 # =============================================================================
@@ -205,27 +210,27 @@ migrate-new: ## Create new migration (usage: make migrate-new MSG="add column")
 
 audit: ## Run connector audit in Docker (all connectors)
 	$(DC) run --rm -T -e UV_CACHE_DIR=/tmp/uv-cache ingestion \
-		xvfb-run -a uv run python -m ingestion.audit_cli \
+		xvfb-run -a python -m ingestion.audit_cli \
 		--html-only
 
 audit-vinted: ## Run Vinted-only audit in Docker
 	$(DC) run --rm -T -e UV_CACHE_DIR=/tmp/uv-cache ingestion \
-		xvfb-run -a uv run python -m ingestion.audit_cli \
+		xvfb-run -a python -m ingestion.audit_cli \
 		--connectors vinted --html-only
 
 audit-lbc: ## Run LeBonCoin-only audit in Docker
 	$(DC) run --rm -T -e UV_CACHE_DIR=/tmp/uv-cache ingestion \
-		xvfb-run -a uv run python -m ingestion.audit_cli \
+		xvfb-run -a python -m ingestion.audit_cli \
 		--connectors leboncoin --html-only
 
 audit-ebay: ## Run eBay-only audit in Docker
 	$(DC) run --rm -T -e UV_CACHE_DIR=/tmp/uv-cache ingestion \
-		xvfb-run -a uv run python -m ingestion.audit_cli \
+		xvfb-run -a python -m ingestion.audit_cli \
 		--connectors ebay --html-only
 
 ingest: ## Run full ingestion in Docker
 	$(DC) run --rm -T -e UV_CACHE_DIR=/tmp/uv-cache ingestion \
-		uv run python -c "import asyncio; from ingestion.ingestion import run_full_ingestion_all; asyncio.run(run_full_ingestion_all())"
+		python -c "import asyncio; from ingestion.ingestion import run_full_ingestion_all; asyncio.run(run_full_ingestion_all())"
 
 # =============================================================================
 # Deployment (VPS)
@@ -236,7 +241,7 @@ deploy: ## Full deploy to VPS (sync + build + migrate + restart)
 	@echo "$(GREEN)Deploying to $(SSH_HOST)...$(NC)"
 	bash infra/deploy.sh
 
-deploy-quick: ## Quick deploy to VPS (sync + restart, no rebuild)
+deploy-quick: ## Disabled: production deployments require rebuilt images
 	@test -n "$(SSH_HOST)" || (echo "$(RED)Set SSH_HOST in .deploy.env$(NC)" && exit 1)
 	@echo "$(GREEN)Quick deploy to $(SSH_HOST)...$(NC)"
 	SSH_QUICK=1 bash infra/deploy.sh
@@ -286,3 +291,22 @@ telegram-test: ## Send test message to verify Telegram config
 caddy-hash: ## Generate bcrypt hash for Caddy basic auth (usage: make caddy-hash PASSWORD=yourpassword)
 	@test -n "$(PASSWORD)" || (echo "$(RED)Usage: make caddy-hash PASSWORD=yourpassword$(NC)" && exit 1)
 	@docker run --rm caddy:2 caddy hash-password --plaintext '$(PASSWORD)'
+
+# =============================================================================
+# Home ingestion worker (docs/home-worker.md)
+# =============================================================================
+
+home-env-check:
+	@test -f .env.home || (echo "$(RED).env.home not found (start from .env.home.example)$(NC)" && exit 1)
+
+home-up: home-env-check ## Build and start the home ingestion worker
+	$(DC_HOME) up -d --build
+
+home-down: home-env-check ## Stop the home ingestion worker
+	$(DC_HOME) down
+
+home-logs: home-env-check ## Follow home ingestion worker logs
+	$(DC_HOME) logs -f --tail=100
+
+home-probe: home-env-check ## One LeBonCoin search (5 ads, one request) from this connection
+	$(DC_HOME) run --rm --build --no-deps -T ingestion python -c "import asyncio; from ingestion.connectors.leboncoin_api import fetch_leboncoin_api_listings as fetch; ads = asyncio.run(fetch('$(or $(KEYWORD),iphone 13)', limit=5)); print('leboncoin_probe ok listings=%d' % len(ads))"

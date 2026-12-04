@@ -38,13 +38,15 @@ class FeedbackCreate(BaseModel):
 class FeedbackUpdate(BaseModel):
     feedback: str | None = None
     notes: str | None = None
-    profit: float | None = Field(None, ge=0)
+    profit: float | None = Field(None, allow_inf_nan=False)
 
 
 def _verify_webhook_secret(request: Request) -> None:
-    """Verify Telegram webhook secret if configured."""
+    """Require a configured Telegram webhook secret."""
     if not settings.telegram_webhook_secret:
-        return
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Webhook secret is not configured"
+        )
     token = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
     if token != settings.telegram_webhook_secret:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret")
@@ -57,7 +59,7 @@ def _upsert_feedback(db: Session, alert_id: int, feedback: str, notes: str | Non
         values["notes"] = notes
 
     stmt = pg_insert(AlertFeedback).values(**values)
-    update_cols: dict[str, Any] = {"feedback": stmt.excluded.feedback}
+    update_cols: dict[str, Any] = {"feedback": stmt.excluded.feedback, "updated_at": func.now()}
     if notes is not None:
         update_cols["notes"] = stmt.excluded.notes
     stmt = stmt.on_conflict_do_update(
@@ -89,6 +91,10 @@ async def telegram_webhook(request: Request, db: Session = Depends(get_db)) -> d
     if not callback_query:
         # Not a callback query (e.g. a regular message) — just acknowledge
         return {"status": "ok"}
+
+    chat = callback_query.get("message", {}).get("chat", {}).get("id")
+    if not settings.telegram_chat_id or str(chat) != str(settings.telegram_chat_id):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Unauthorized feedback chat")
 
     callback_data = callback_query.get("data", "")
     parts = callback_data.split(":")

@@ -16,11 +16,21 @@ from ui.lib.theme import status_badge
 # System status header
 # ---------------------------------------------------------------------------
 overview = fetch_health_overview()
-sys_status = overview.get("system_status", "gray") if overview else "gray"
+sys_status = (
+    overview.get("ingestion_status", overview.get("system_status", "gray")) if overview else "gray"
+)
+
+ingestion_label = "Ingestion " + {
+    "green": "healthy",
+    "yellow": "degraded",
+    "red": "degraded",
+    "gray": "unknown",
+}.get(sys_status, "unknown")
+ingestion_badge = status_badge(sys_status, ingestion_label)
 
 st.markdown("# Market Discovery")
 st.markdown(
-    f"Arbitrage Detection Platform &nbsp; {status_badge(sys_status)}",
+    f"Arbitrage Detection Platform &nbsp; {status_badge(sys_status, 'Ingestion ' + {'green': 'healthy', 'yellow': 'degraded', 'red': 'degraded', 'gray': 'unknown'}.get(sys_status, 'unknown'))}",
     unsafe_allow_html=True,
 )
 st.divider()
@@ -71,9 +81,9 @@ with qa2:
 
 with qa3:
     with st.container(border=True):
-        st.markdown("**System Health**")
+        st.markdown("**Ingestion Health**")
         st.markdown(
-            f"Status: {status_badge(sys_status)}",
+            f"Status: {status_badge(sys_status, 'Ingestion ' + {'green': 'healthy', 'yellow': 'degraded', 'red': 'degraded', 'gray': 'unknown'}.get(sys_status, 'unknown'))}",
             unsafe_allow_html=True,
         )
         st.page_link("pages/5_Health.py", label="Open Health", icon=":material/monitor_heart:")
@@ -91,13 +101,11 @@ with col_alerts:
 
     if events:
         for evt in events:
-            product_id = evt.get("product_id", "?")[:8]
-            sent_at = relative_time(evt.get("sent_at"))
-            suppressed = evt.get("suppressed", False)
+            listing = evt.get("listing_title") or f"Product `{evt.get('product_id', '?')[:8]}`"
+            alerted_at = relative_time(evt.get("sent_at") or evt.get("created_at"))
+            delivery_status = evt.get("delivery_status") or "unknown"
 
-            label = f"Product `{product_id}` | {sent_at}"
-            if suppressed:
-                label += " *(suppressed)*"
+            label = f"{listing} | {alerted_at} | {delivery_status.replace('_', ' ')}"
 
             st.markdown(f"- {label}")
     else:
@@ -118,7 +126,7 @@ with col_connectors:
             # Determine status color
             if sr24 is None:
                 conn_status = "gray"
-            elif sr24 >= 0.9:
+            elif sr24 >= 0.8:
                 conn_status = "green"
             elif sr24 >= 0.5:
                 conn_status = "yellow"

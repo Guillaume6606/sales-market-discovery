@@ -119,6 +119,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'libs.common.condition'
 ```python
 # libs/common/condition.py
 """Shared condition normalization across all marketplace connectors."""
+
 from __future__ import annotations
 
 import re
@@ -144,19 +145,36 @@ def normalize_condition(raw: str | None) -> str | None:
 
     # Order matters: check most specific patterns first
     new_patterns = [
-        "brand new", "neuf avec etiquette", "neuf sans etiquette",
-        "nouveau", "nib", "bnib", "neuf", "new",
+        "brand new",
+        "neuf avec etiquette",
+        "neuf sans etiquette",
+        "nouveau",
+        "nib",
+        "bnib",
+        "neuf",
+        "new",
     ]
     like_new_patterns = [
-        "tres bon etat", "comme neuf", "like new", "excellent",
-        "mint", "very good condition",
+        "tres bon etat",
+        "comme neuf",
+        "like new",
+        "excellent",
+        "mint",
+        "very good condition",
     ]
     good_patterns = [
-        "bon etat", "good", "bien", "used",
+        "bon etat",
+        "good",
+        "bien",
+        "used",
     ]
     fair_patterns = [
-        "etat satisfaisant", "satisfaisant", "acceptable",
-        "fair", "poor", "worn",
+        "etat satisfaisant",
+        "satisfaisant",
+        "acceptable",
+        "fair",
+        "poor",
+        "worn",
     ]
 
     for pattern in new_patterns:
@@ -299,9 +317,7 @@ def upgrade() -> None:
         ),
         sa.Column("cost_tokens", sa.Integer, nullable=True),
     )
-    op.create_index(
-        "ix_listing_enrichment_enriched_at", "listing_enrichment", ["enriched_at"]
-    )
+    op.create_index("ix_listing_enrichment_enriched_at", "listing_enrichment", ["enriched_at"])
 
     # listing_score: materialized composite action scores
     op.create_table(
@@ -392,8 +408,10 @@ class ListingDetailORM(Base):
 
     detail_id = Column(BigInteger, primary_key=True, autoincrement=True)
     obs_id = Column(
-        BigInteger, ForeignKey("listing_observation.obs_id", ondelete="CASCADE"),
-        unique=True, nullable=False,
+        BigInteger,
+        ForeignKey("listing_observation.obs_id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
     )
     description = Column(Text)
     description_length = Column(Integer)
@@ -418,8 +436,10 @@ class ListingEnrichment(Base):
 
     enrichment_id = Column(BigInteger, primary_key=True, autoincrement=True)
     obs_id = Column(
-        BigInteger, ForeignKey("listing_observation.obs_id", ondelete="CASCADE"),
-        unique=True, nullable=False,
+        BigInteger,
+        ForeignKey("listing_observation.obs_id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
     )
     urgency_score = Column(Numeric(3, 2))
     urgency_keywords = Column(ARRAY(Text))
@@ -447,8 +467,10 @@ class ListingScore(Base):
 
     score_id = Column(BigInteger, primary_key=True, autoincrement=True)
     obs_id = Column(
-        BigInteger, ForeignKey("listing_observation.obs_id", ondelete="CASCADE"),
-        unique=True, nullable=False,
+        BigInteger,
+        ForeignKey("listing_observation.obs_id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
     )
     product_id = Column(UUID, ForeignKey("product_template.product_id"), nullable=False)
     arbitrage_spread_eur = Column(Numeric)
@@ -581,6 +603,7 @@ git commit -m "feat(settings): add enrichment pipeline and scoring configuration
 ```python
 # tests/smoke/test_06_detail_fetch.py
 """Smoke tests: detail fetch per connector (real API calls)."""
+
 import pytest
 from datetime import UTC, datetime
 
@@ -872,9 +895,7 @@ def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | None:
         return None
 
     # Description
-    description = (
-        ad.get("body") or ad.get("description") or ad.get("content")
-    )
+    description = ad.get("body") or ad.get("description") or ad.get("content")
 
     # Photos
     images = ad.get("images", {})
@@ -891,9 +912,7 @@ def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | None:
         raw_date = ad.get(date_key)
         if raw_date:
             try:
-                original_posted_at = datetime.fromisoformat(
-                    str(raw_date).replace("Z", "+00:00")
-                )
+                original_posted_at = datetime.fromisoformat(str(raw_date).replace("Z", "+00:00"))
                 break
             except (ValueError, AttributeError):
                 continue
@@ -904,9 +923,9 @@ def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | None:
     local_pickup_only = not has_shipping
 
     # Negotiation
-    negotiation_enabled = ad.get("has_phone", False) or ad.get(
-        "negotiation", {}
-    ).get("enabled", False)
+    negotiation_enabled = ad.get("has_phone", False) or ad.get("negotiation", {}).get(
+        "enabled", False
+    )
 
     return ListingDetail(
         obs_id=obs_id,
@@ -1068,9 +1087,7 @@ async def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | No
                 if isinstance(val, (int, float)):
                     original_posted_at = datetime.fromtimestamp(val, tz=UTC)
                 else:
-                    original_posted_at = datetime.fromisoformat(
-                        str(val).replace("Z", "+00:00")
-                    )
+                    original_posted_at = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
                 break
             except (ValueError, TypeError, OSError):
                 continue
@@ -1089,9 +1106,7 @@ async def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | No
         except (ValueError, TypeError, OSError):
             pass
 
-    seller_transaction_count = (
-        user.get("feedback_count") or user.get("positive_feedback_count")
-    )
+    seller_transaction_count = user.get("feedback_count") or user.get("positive_feedback_count")
     if seller_transaction_count is not None:
         seller_transaction_count = int(seller_transaction_count)
 
@@ -1161,6 +1176,7 @@ git commit -m "feat(vinted): add fetch_detail() for listing detail data"
 ```python
 # tests/unit/test_detail_fetch.py
 """Tests for detail fetch candidate selection and persistence."""
+
 import pytest
 from decimal import Decimal
 from unittest.mock import MagicMock
@@ -1169,57 +1185,72 @@ from ingestion.detail_fetch import should_fetch_detail
 
 def test_fetch_when_price_below_pmn_threshold():
     """Listing priced below PMN * 1.1 should be fetched."""
-    assert should_fetch_detail(
-        price=Decimal("80"),
-        pmn=Decimal("100"),
-        pmn_threshold=1.1,
-        price_min=None,
-        price_max=None,
-    ) is True
+    assert (
+        should_fetch_detail(
+            price=Decimal("80"),
+            pmn=Decimal("100"),
+            pmn_threshold=1.1,
+            price_min=None,
+            price_max=None,
+        )
+        is True
+    )
 
 
 def test_skip_when_price_above_pmn_threshold():
     """Listing priced above PMN * 1.1 should be skipped."""
-    assert should_fetch_detail(
-        price=Decimal("120"),
-        pmn=Decimal("100"),
-        pmn_threshold=1.1,
-        price_min=None,
-        price_max=None,
-    ) is False
+    assert (
+        should_fetch_detail(
+            price=Decimal("120"),
+            pmn=Decimal("100"),
+            pmn_threshold=1.1,
+            price_min=None,
+            price_max=None,
+        )
+        is False
+    )
 
 
 def test_fetch_when_no_pmn_but_price_range():
     """No PMN but price_min/price_max defined — fetch (already passed price filter)."""
-    assert should_fetch_detail(
-        price=Decimal("80"),
-        pmn=None,
-        pmn_threshold=1.1,
-        price_min=Decimal("50"),
-        price_max=Decimal("200"),
-    ) is True
+    assert (
+        should_fetch_detail(
+            price=Decimal("80"),
+            pmn=None,
+            pmn_threshold=1.1,
+            price_min=Decimal("50"),
+            price_max=Decimal("200"),
+        )
+        is True
+    )
 
 
 def test_fetch_all_when_cold_start():
     """No PMN and no price range — cold start, fetch all."""
-    assert should_fetch_detail(
-        price=Decimal("999"),
-        pmn=None,
-        pmn_threshold=1.1,
-        price_min=None,
-        price_max=None,
-    ) is True
+    assert (
+        should_fetch_detail(
+            price=Decimal("999"),
+            pmn=None,
+            pmn_threshold=1.1,
+            price_min=None,
+            price_max=None,
+        )
+        is True
+    )
 
 
 def test_fetch_at_pmn_boundary():
     """Listing priced exactly at PMN * 1.1 should be fetched (inclusive)."""
-    assert should_fetch_detail(
-        price=Decimal("110"),
-        pmn=Decimal("100"),
-        pmn_threshold=1.1,
-        price_min=None,
-        price_max=None,
-    ) is True
+    assert (
+        should_fetch_detail(
+            price=Decimal("110"),
+            pmn=Decimal("100"),
+            pmn_threshold=1.1,
+            price_min=None,
+            price_max=None,
+        )
+        is True
+    )
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -1232,6 +1263,7 @@ Expected: FAIL — `ModuleNotFoundError`
 ```python
 # ingestion/detail_fetch.py
 """Detail fetch orchestration: candidate selection and persistence."""
+
 from __future__ import annotations
 
 import asyncio
@@ -1388,11 +1420,15 @@ from ingestion.detail_fetch import fetch_and_persist_details
 pmn_row = db.query(MarketPriceNormal).filter_by(product_id=snapshot.product_id).first()
 pmn_value = pmn_row.pmn if pmn_row else None
 
-persisted_obs = db.query(ListingObservation).filter(
-    ListingObservation.product_id == snapshot.product_id,
-    ListingObservation.source == source,
-    ListingObservation.is_stale == False,
-).all()
+persisted_obs = (
+    db.query(ListingObservation)
+    .filter(
+        ListingObservation.product_id == snapshot.product_id,
+        ListingObservation.source == source,
+        ListingObservation.is_stale == False,
+    )
+    .all()
+)
 
 await fetch_and_persist_details(
     db=db,
@@ -1433,6 +1469,7 @@ git commit -m "feat(ingestion): add selective detail fetch 2nd-pass with candida
 ```python
 # tests/unit/test_enrichment_prompt.py
 """Tests for enrichment prompt building and response parsing."""
+
 import pytest
 import json
 from ingestion.enrichment_prompt import (
@@ -1494,19 +1531,21 @@ class TestBuildPrompt:
 
 class TestParseResponse:
     def test_parse_valid_response(self):
-        raw = json.dumps({
-            "urgency_score": 0.85,
-            "urgency_keywords": ["déménagement"],
-            "has_original_box": True,
-            "has_receipt_or_invoice": False,
-            "accessories_included": ["charger", "cable"],
-            "accessories_completeness": 0.67,
-            "photo_quality_score": 0.4,
-            "listing_quality_score": 0.45,
-            "condition_confidence": 0.8,
-            "fakeness_probability": 0.1,
-            "seller_motivation_score": 0.75,
-        })
+        raw = json.dumps(
+            {
+                "urgency_score": 0.85,
+                "urgency_keywords": ["déménagement"],
+                "has_original_box": True,
+                "has_receipt_or_invoice": False,
+                "accessories_included": ["charger", "cable"],
+                "accessories_completeness": 0.67,
+                "photo_quality_score": 0.4,
+                "listing_quality_score": 0.45,
+                "condition_confidence": 0.8,
+                "fakeness_probability": 0.1,
+                "seller_motivation_score": 0.75,
+            }
+        )
         result = parse_enrichment_response(raw)
         assert result is not None
         assert result["urgency_score"] == 0.85
@@ -1515,19 +1554,21 @@ class TestParseResponse:
 
     def test_parse_clamps_scores(self):
         """Scores outside [0, 1] should be clamped."""
-        raw = json.dumps({
-            "urgency_score": 1.5,
-            "urgency_keywords": [],
-            "has_original_box": False,
-            "has_receipt_or_invoice": False,
-            "accessories_included": [],
-            "accessories_completeness": -0.1,
-            "photo_quality_score": 0.5,
-            "listing_quality_score": 0.5,
-            "condition_confidence": 0.5,
-            "fakeness_probability": 2.0,
-            "seller_motivation_score": 0.5,
-        })
+        raw = json.dumps(
+            {
+                "urgency_score": 1.5,
+                "urgency_keywords": [],
+                "has_original_box": False,
+                "has_receipt_or_invoice": False,
+                "accessories_included": [],
+                "accessories_completeness": -0.1,
+                "photo_quality_score": 0.5,
+                "listing_quality_score": 0.5,
+                "condition_confidence": 0.5,
+                "fakeness_probability": 2.0,
+                "seller_motivation_score": 0.5,
+            }
+        )
         result = parse_enrichment_response(raw)
         assert result["urgency_score"] == 1.0
         assert result["accessories_completeness"] == 0.0
@@ -1553,6 +1594,7 @@ Expected: FAIL — `ModuleNotFoundError`
 ```python
 # ingestion/enrichment_prompt.py
 """Structured LLM prompt for listing enrichment and response parsing."""
+
 from __future__ import annotations
 
 import json
@@ -1618,18 +1660,26 @@ def build_enrichment_prompt(
         else "No standard accessories expected for this category."
     )
 
-    pmn_text = f"PMN (market normal price): €{pmn:.2f}" if pmn else "PMN: not available (no market reference yet)"
-    dom_text = f"Days on market: {days_since_posted}" if days_since_posted is not None else "Days on market: unknown"
+    pmn_text = (
+        f"PMN (market normal price): €{pmn:.2f}"
+        if pmn
+        else "PMN: not available (no market reference yet)"
+    )
+    dom_text = (
+        f"Days on market: {days_since_posted}"
+        if days_since_posted is not None
+        else "Days on market: unknown"
+    )
     photo_text = f"Number of photos: {len(photo_urls)}" if photo_urls else "No photos available"
 
     return f"""Analyze this marketplace listing and return a JSON object.
 
 ## Listing Data
 - **Title:** {title}
-- **Description:** {description or '(no description)'}
-- **Stated condition:** {condition_raw or '(not stated)'}
+- **Description:** {description or "(no description)"}
+- **Stated condition:** {condition_raw or "(not stated)"}
 - **Price:** {price} {currency}
-- **Brand:** {brand or '(unknown)'}
+- **Brand:** {brand or "(unknown)"}
 - {pmn_text}
 - {dom_text}
 - {photo_text}
@@ -1716,6 +1766,7 @@ git commit -m "feat(enrichment): add LLM prompt template and response parsing"
 ```python
 # ingestion/enrichment.py
 """Hourly LLM enrichment batch job."""
+
 from __future__ import annotations
 
 import logging
@@ -1958,7 +2009,7 @@ Add to `ingestion/worker.py`:
 3. Add to `cron_jobs` list (~line 770):
 
 ```python
-cron(run_enrichment_batch, hour=None, minute=30),  # Every hour at :30
+(cron(run_enrichment_batch, hour=None, minute=30),)  # Every hour at :30
 ```
 
 - [ ] **Step 3: Lint and commit**
@@ -1981,6 +2032,7 @@ git commit -m "feat(enrichment): add hourly LLM enrichment batch job"
 ```python
 # tests/smoke/test_07_enrichment.py
 """Smoke tests: enrichment quality (structural + golden set)."""
+
 import pytest
 from ingestion.enrichment_prompt import parse_enrichment_response, ALL_REQUIRED_KEYS
 
@@ -1992,24 +2044,30 @@ class TestEnrichmentStructural:
         """Valid response should have all scores clamped to [0, 1]."""
         import json
 
-        valid = json.dumps({
-            "urgency_score": 0.5,
-            "urgency_keywords": ["test"],
-            "has_original_box": True,
-            "has_receipt_or_invoice": False,
-            "accessories_included": ["charger"],
-            "accessories_completeness": 0.5,
-            "photo_quality_score": 0.5,
-            "listing_quality_score": 0.5,
-            "condition_confidence": 0.5,
-            "fakeness_probability": 0.5,
-            "seller_motivation_score": 0.5,
-        })
+        valid = json.dumps(
+            {
+                "urgency_score": 0.5,
+                "urgency_keywords": ["test"],
+                "has_original_box": True,
+                "has_receipt_or_invoice": False,
+                "accessories_included": ["charger"],
+                "accessories_completeness": 0.5,
+                "photo_quality_score": 0.5,
+                "listing_quality_score": 0.5,
+                "condition_confidence": 0.5,
+                "fakeness_probability": 0.5,
+                "seller_motivation_score": 0.5,
+            }
+        )
         result = parse_enrichment_response(valid)
         assert result is not None
         for key in [
-            "urgency_score", "accessories_completeness", "photo_quality_score",
-            "listing_quality_score", "condition_confidence", "fakeness_probability",
+            "urgency_score",
+            "accessories_completeness",
+            "photo_quality_score",
+            "listing_quality_score",
+            "condition_confidence",
+            "fakeness_probability",
             "seller_motivation_score",
         ]:
             assert 0.0 <= result[key] <= 1.0, f"{key} out of range: {result[key]}"
@@ -2017,19 +2075,21 @@ class TestEnrichmentStructural:
     def test_accessories_are_nonempty_strings(self):
         import json
 
-        valid = json.dumps({
-            "urgency_score": 0.5,
-            "urgency_keywords": [],
-            "has_original_box": False,
-            "has_receipt_or_invoice": False,
-            "accessories_included": ["charger", "cable"],
-            "accessories_completeness": 0.5,
-            "photo_quality_score": 0.5,
-            "listing_quality_score": 0.5,
-            "condition_confidence": 0.5,
-            "fakeness_probability": 0.5,
-            "seller_motivation_score": 0.5,
-        })
+        valid = json.dumps(
+            {
+                "urgency_score": 0.5,
+                "urgency_keywords": [],
+                "has_original_box": False,
+                "has_receipt_or_invoice": False,
+                "accessories_included": ["charger", "cable"],
+                "accessories_completeness": 0.5,
+                "photo_quality_score": 0.5,
+                "listing_quality_score": 0.5,
+                "condition_confidence": 0.5,
+                "fakeness_probability": 0.5,
+                "seller_motivation_score": 0.5,
+            }
+        )
         result = parse_enrichment_response(valid)
         for item in result["accessories_included"]:
             assert isinstance(item, str) and len(item) > 0
@@ -2037,11 +2097,17 @@ class TestEnrichmentStructural:
     def test_required_keys_present(self):
         """ALL_REQUIRED_KEYS matches spec Section 1.2."""
         expected = {
-            "urgency_score", "urgency_keywords", "has_original_box",
-            "has_receipt_or_invoice", "accessories_included",
-            "accessories_completeness", "photo_quality_score",
-            "listing_quality_score", "condition_confidence",
-            "fakeness_probability", "seller_motivation_score",
+            "urgency_score",
+            "urgency_keywords",
+            "has_original_box",
+            "has_receipt_or_invoice",
+            "accessories_included",
+            "accessories_completeness",
+            "photo_quality_score",
+            "listing_quality_score",
+            "condition_confidence",
+            "fakeness_probability",
+            "seller_motivation_score",
         }
         assert set(ALL_REQUIRED_KEYS) == expected
 
@@ -2163,6 +2229,7 @@ git commit -m "test: add enrichment structural + golden set quality tests"
 ```python
 # tests/unit/test_composite_scoring.py
 """Tests for composite score computation (arithmetic + business logic)."""
+
 import pytest
 from decimal import Decimal
 from ingestion.composite_scoring import (
@@ -2178,38 +2245,48 @@ from ingestion.composite_scoring import (
 class TestAcquisitionCost:
     def test_basic_cost(self):
         cost = compute_acquisition_cost(
-            price=Decimal("100"), shipping_cost=Decimal("10"),
-            source="ebay", local_pickup_only=False,
+            price=Decimal("100"),
+            shipping_cost=Decimal("10"),
+            source="ebay",
+            local_pickup_only=False,
         )
         # eBay: no buyer fee
         assert cost == Decimal("110")
 
     def test_vinted_buyer_fee(self):
         cost = compute_acquisition_cost(
-            price=Decimal("100"), shipping_cost=Decimal("5"),
-            source="vinted", local_pickup_only=False,
+            price=Decimal("100"),
+            shipping_cost=Decimal("5"),
+            source="vinted",
+            local_pickup_only=False,
         )
         # Vinted: 5% buyer protection on price
         assert cost == Decimal("110")  # 100 + 5 + 5 (5% of 100)
 
     def test_local_pickup_zero_shipping(self):
         cost = compute_acquisition_cost(
-            price=Decimal("100"), shipping_cost=Decimal("15"),
-            source="leboncoin", local_pickup_only=True,
+            price=Decimal("100"),
+            shipping_cost=Decimal("15"),
+            source="leboncoin",
+            local_pickup_only=True,
         )
         assert cost == Decimal("100")  # shipping ignored
 
     def test_null_shipping(self):
         cost = compute_acquisition_cost(
-            price=Decimal("100"), shipping_cost=None,
-            source="ebay", local_pickup_only=False,
+            price=Decimal("100"),
+            shipping_cost=None,
+            source="ebay",
+            local_pickup_only=False,
         )
         assert cost == Decimal("100")
 
     def test_cost_never_less_than_price(self):
         cost = compute_acquisition_cost(
-            price=Decimal("50"), shipping_cost=Decimal("0"),
-            source="ebay", local_pickup_only=False,
+            price=Decimal("50"),
+            shipping_cost=Decimal("0"),
+            source="ebay",
+            local_pickup_only=False,
         )
         assert cost >= Decimal("50")
 
@@ -2217,39 +2294,56 @@ class TestAcquisitionCost:
 class TestEstimatedSalePrice:
     def test_like_new_no_extras(self):
         price = compute_estimated_sale_price(
-            pmn=Decimal("100"), condition_norm="like_new",
-            has_box=False, has_receipt=False, full_accessories=False,
+            pmn=Decimal("100"),
+            condition_norm="like_new",
+            has_box=False,
+            has_receipt=False,
+            full_accessories=False,
         )
         # like_new = 1.0, no extras
         assert price == Decimal("100")
 
     def test_new_with_all_extras(self):
         price = compute_estimated_sale_price(
-            pmn=Decimal("100"), condition_norm="new",
-            has_box=True, has_receipt=True, full_accessories=True,
+            pmn=Decimal("100"),
+            condition_norm="new",
+            has_box=True,
+            has_receipt=True,
+            full_accessories=True,
         )
         # 100 * 1.10 * 1.05 * 1.05 * 1.05 = ~127.16
-        expected = Decimal("100") * Decimal("1.10") * Decimal("1.05") * Decimal("1.05") * Decimal("1.05")
+        expected = (
+            Decimal("100") * Decimal("1.10") * Decimal("1.05") * Decimal("1.05") * Decimal("1.05")
+        )
         assert abs(price - expected) < Decimal("0.01")
 
     def test_fair_condition(self):
         price = compute_estimated_sale_price(
-            pmn=Decimal("100"), condition_norm="fair",
-            has_box=False, has_receipt=False, full_accessories=False,
+            pmn=Decimal("100"),
+            condition_norm="fair",
+            has_box=False,
+            has_receipt=False,
+            full_accessories=False,
         )
         assert price == Decimal("75")
 
     def test_unknown_condition_defaults_good(self):
         price = compute_estimated_sale_price(
-            pmn=Decimal("100"), condition_norm=None,
-            has_box=False, has_receipt=False, full_accessories=False,
+            pmn=Decimal("100"),
+            condition_norm=None,
+            has_box=False,
+            has_receipt=False,
+            full_accessories=False,
         )
         assert price == Decimal("90")  # good = 0.90
 
     def test_no_pmn_returns_none(self):
         price = compute_estimated_sale_price(
-            pmn=None, condition_norm="good",
-            has_box=False, has_receipt=False, full_accessories=False,
+            pmn=None,
+            condition_norm="good",
+            has_box=False,
+            has_receipt=False,
+            full_accessories=False,
         )
         assert price is None
 
@@ -2345,6 +2439,7 @@ class TestRiskAdjustedConfidence:
     def test_weights_sum_to_one(self):
         """Verify factor weights sum to 1.0."""
         from ingestion.composite_scoring import CONFIDENCE_WEIGHTS
+
         assert abs(sum(CONFIDENCE_WEIGHTS.values()) - 1.0) < 0.001
 ```
 
@@ -2358,6 +2453,7 @@ Expected: FAIL — `ModuleNotFoundError`
 ```python
 # ingestion/composite_scoring.py
 """Composite action score computation for arbitrage opportunities."""
+
 from __future__ import annotations
 
 import logging
@@ -2372,9 +2468,9 @@ logger = logging.getLogger(__name__)
 
 # Platform fee rates (sell-side)
 PLATFORM_SELL_FEES: dict[str, Decimal] = {
-    "ebay": Decimal("0.159"),      # 12.9% + 3.0%
-    "leboncoin": Decimal("0.08"),   # 5.0% + 3.0%
-    "vinted": Decimal("0.08"),      # 5.0% + 3.0%
+    "ebay": Decimal("0.159"),  # 12.9% + 3.0%
+    "leboncoin": Decimal("0.08"),  # 5.0% + 3.0%
+    "vinted": Decimal("0.08"),  # 5.0% + 3.0%
 }
 
 # Buyer-side fees (only Vinted charges buyer)
@@ -2540,9 +2636,13 @@ def compute_all_scores(
     has_box = enrichment.has_original_box if enrichment else False
     has_receipt = enrichment.has_receipt_or_invoice if enrichment else False
     accessories_complete = (
-        enrichment.accessories_completeness is not None
-        and float(enrichment.accessories_completeness) >= 0.8
-    ) if enrichment else False
+        (
+            enrichment.accessories_completeness is not None
+            and float(enrichment.accessories_completeness) >= 0.8
+        )
+        if enrichment
+        else False
+    )
 
     # Acquisition cost
     local_pickup = detail.local_pickup_only if detail else None
@@ -2572,7 +2672,10 @@ def compute_all_scores(
     if estimated_sale_price:
         sell_fees = compute_sell_fees(estimated_sale_price, source)
         spread = compute_arbitrage_spread(
-            estimated_sale_price, sell_fees, sell_shipping, acquisition_cost,
+            estimated_sale_price,
+            sell_fees,
+            sell_shipping,
+            acquisition_cost,
         )
         roi = compute_net_roi(spread, acquisition_cost)
 
@@ -2594,13 +2697,25 @@ def compute_all_scores(
         age_signal = min(float(detail.seller_account_age_days) / 365.0, 1.0)
         seller_trust = (seller_trust * 2 + age_signal) / 3.0
 
-    fakeness_prob = float(enrichment.fakeness_probability) if enrichment and enrichment.fakeness_probability is not None else 0.5
-    cond_conf = float(enrichment.condition_confidence) if enrichment and enrichment.condition_confidence is not None else 0.5
+    fakeness_prob = (
+        float(enrichment.fakeness_probability)
+        if enrichment and enrichment.fakeness_probability is not None
+        else 0.5
+    )
+    cond_conf = (
+        float(enrichment.condition_confidence)
+        if enrichment and enrichment.condition_confidence is not None
+        else 0.5
+    )
     pmn_conf = float(pmn_row.confidence) if pmn_row and pmn_row.confidence is not None else None
     volatility_ratio = 0.5  # default
     if metrics and metrics.price_std and pmn_value:
         volatility_ratio = min(float(metrics.price_std) / float(pmn_value), 1.0)
-    listing_qual = float(enrichment.listing_quality_score) if enrichment and enrichment.listing_quality_score is not None else 0.5
+    listing_qual = (
+        float(enrichment.listing_quality_score)
+        if enrichment and enrichment.listing_quality_score is not None
+        else 0.5
+    )
 
     confidence = compute_risk_adjusted_confidence(
         seller_trust=seller_trust,
@@ -2622,7 +2737,9 @@ def compute_all_scores(
         "sale_estimate": {
             "pmn": str(pmn_value) if pmn_value else None,
             "condition": condition_norm,
-            "condition_adj": str(CONDITION_ADJUSTMENTS.get(condition_norm, CONDITION_ADJUSTMENTS[None])),
+            "condition_adj": str(
+                CONDITION_ADJUSTMENTS.get(condition_norm, CONDITION_ADJUSTMENTS[None])
+            ),
             "has_box": has_box,
             "has_receipt": has_receipt,
             "full_accessories": accessories_complete,
@@ -2772,7 +2889,7 @@ Add to `ingestion/worker.py`:
 3. Add to `cron_jobs` list:
 
 ```python
-cron(run_scoring_batch, hour=None, minute=45),  # Every hour at :45 (after enrichment at :30)
+(cron(run_scoring_batch, hour=None, minute=45),)  # Every hour at :45 (after enrichment at :30)
 ```
 
 - [ ] **Step 3: Lint and commit**
@@ -2808,9 +2925,13 @@ async def enrichment_health(db: Session = Depends(get_db)):
     two_hours_ago = now - timedelta(hours=2)
 
     # Detail coverage
-    total_obs_recent = db.query(func.count(ListingObservation.obs_id)).filter(
-        ListingObservation.is_stale == False,
-    ).scalar()
+    total_obs_recent = (
+        db.query(func.count(ListingObservation.obs_id))
+        .filter(
+            ListingObservation.is_stale == False,
+        )
+        .scalar()
+    )
     detail_count = db.query(func.count(ListingDetailORM.detail_id)).scalar()
 
     # Enrichment coverage
@@ -2827,7 +2948,9 @@ async def enrichment_health(db: Session = Depends(get_db)):
         "detail_coverage": {
             "total_active_observations": total_obs_recent,
             "with_detail": detail_count,
-            "coverage_pct": round(detail_count / total_obs_recent * 100, 1) if total_obs_recent else 0,
+            "coverage_pct": round(detail_count / total_obs_recent * 100, 1)
+            if total_obs_recent
+            else 0,
         },
         "enrichment_coverage": {
             "with_detail": detail_count,
@@ -2837,7 +2960,9 @@ async def enrichment_health(db: Session = Depends(get_db)):
         "score_coverage": {
             "with_enrichment": enrichment_count,
             "with_score": score_count,
-            "coverage_pct": round(score_count / enrichment_count * 100, 1) if enrichment_count else 0,
+            "coverage_pct": round(score_count / enrichment_count * 100, 1)
+            if enrichment_count
+            else 0,
         },
         "latest_enrichment_at": latest_enrichment.isoformat() if latest_enrichment else None,
         "latest_score_at": latest_score.isoformat() if latest_score else None,
@@ -2878,7 +3003,10 @@ async def scored_listings(
 ):
     """Get scored listings for a product, filtered by confidence threshold."""
     from libs.common.models import (
-        ListingObservation, ListingDetailORM, ListingEnrichment, ListingScore,
+        ListingObservation,
+        ListingDetailORM,
+        ListingEnrichment,
+        ListingScore,
     )
 
     sort_column = {
@@ -2911,11 +3039,19 @@ async def scored_listings(
             "url": obs.url,
             "condition": obs.condition,
             "seller_rating": float(obs.seller_rating) if obs.seller_rating else None,
-            "arbitrage_spread_eur": float(score.arbitrage_spread_eur) if score.arbitrage_spread_eur else None,
+            "arbitrage_spread_eur": float(score.arbitrage_spread_eur)
+            if score.arbitrage_spread_eur
+            else None,
             "net_roi_pct": float(score.net_roi_pct) if score.net_roi_pct else None,
-            "risk_adjusted_confidence": float(score.risk_adjusted_confidence) if score.risk_adjusted_confidence else None,
-            "acquisition_cost_eur": float(score.acquisition_cost_eur) if score.acquisition_cost_eur else None,
-            "estimated_sale_price_eur": float(score.estimated_sale_price_eur) if score.estimated_sale_price_eur else None,
+            "risk_adjusted_confidence": float(score.risk_adjusted_confidence)
+            if score.risk_adjusted_confidence
+            else None,
+            "acquisition_cost_eur": float(score.acquisition_cost_eur)
+            if score.acquisition_cost_eur
+            else None,
+            "estimated_sale_price_eur": float(score.estimated_sale_price_eur)
+            if score.estimated_sale_price_eur
+            else None,
             "days_on_market": score.days_on_market,
             "score_breakdown": score.score_breakdown,
             "scored_at": score.scored_at.isoformat() if score.scored_at else None,
@@ -2926,10 +3062,16 @@ async def scored_listings(
             "view_count": detail.view_count if detail else None,
             "favorite_count": detail.favorite_count if detail else None,
             # Enrichment data
-            "urgency_score": float(enrichment.urgency_score) if enrichment and enrichment.urgency_score else None,
-            "seller_motivation_score": float(enrichment.seller_motivation_score) if enrichment and enrichment.seller_motivation_score else None,
+            "urgency_score": float(enrichment.urgency_score)
+            if enrichment and enrichment.urgency_score
+            else None,
+            "seller_motivation_score": float(enrichment.seller_motivation_score)
+            if enrichment and enrichment.seller_motivation_score
+            else None,
             "has_original_box": enrichment.has_original_box if enrichment else None,
-            "listing_quality_score": float(enrichment.listing_quality_score) if enrichment and enrichment.listing_quality_score else None,
+            "listing_quality_score": float(enrichment.listing_quality_score)
+            if enrichment and enrichment.listing_quality_score
+            else None,
         }
         for obs, score, detail, enrichment in rows
     ]
@@ -2960,6 +3102,7 @@ git commit -m "feat(api): add scored listings endpoint with composite scores"
 ```python
 # tests/smoke/test_08_composite_scoring.py
 """Smoke tests: composite scoring business logic on real data."""
+
 import pytest
 from decimal import Decimal
 from ingestion.composite_scoring import (
@@ -2979,10 +3122,17 @@ class TestScoringBusinessLogic:
     def test_iphone_good_deal(self):
         """iPhone 15 at €500 when PMN is €800 — should be profitable."""
         acq = compute_acquisition_cost(
-            Decimal("500"), Decimal("10"), "vinted", False,
+            Decimal("500"),
+            Decimal("10"),
+            "vinted",
+            False,
         )
         sale = compute_estimated_sale_price(
-            Decimal("800"), "like_new", True, False, False,
+            Decimal("800"),
+            "like_new",
+            True,
+            False,
+            False,
         )
         fees = compute_sell_fees(sale, "ebay")
         shipping = get_sell_shipping_estimate("electronics")
@@ -2995,10 +3145,17 @@ class TestScoringBusinessLogic:
     def test_overpriced_listing(self):
         """Listing above PMN should have negative spread."""
         acq = compute_acquisition_cost(
-            Decimal("900"), Decimal("10"), "ebay", False,
+            Decimal("900"),
+            Decimal("10"),
+            "ebay",
+            False,
         )
         sale = compute_estimated_sale_price(
-            Decimal("800"), "good", False, False, False,
+            Decimal("800"),
+            "good",
+            False,
+            False,
+            False,
         )
         fees = compute_sell_fees(sale, "ebay")
         shipping = get_sell_shipping_estimate("electronics")
@@ -3033,10 +3190,16 @@ class TestScoringBusinessLogic:
     def test_local_pickup_advantage(self):
         """Local pickup should reduce acquisition cost vs shipped."""
         shipped = compute_acquisition_cost(
-            Decimal("100"), Decimal("15"), "leboncoin", False,
+            Decimal("100"),
+            Decimal("15"),
+            "leboncoin",
+            False,
         )
         pickup = compute_acquisition_cost(
-            Decimal("100"), Decimal("15"), "leboncoin", True,
+            Decimal("100"),
+            Decimal("15"),
+            "leboncoin",
+            True,
         )
         assert pickup < shipped, "Local pickup should be cheaper"
         assert pickup == Decimal("100"), "Local pickup should ignore shipping"

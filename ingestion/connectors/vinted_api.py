@@ -1,32 +1,93 @@
-"""Vinted connector backed by the ``vinted-scraper`` REST API package."""
+"""Vinted connector backed by the catalogue API and public item pages."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
+from curl_cffi.requests.exceptions import RequestException
 from loguru import logger
+from redis.asyncio import Redis
 
+from ingestion.connectors.vinted_transport import ReliableVintedScraper, VintedHTTPError
 from libs.common.condition import normalize_condition
+from libs.common.cooldown import set_source_cooldown, source_cooldown_active
 from libs.common.models import Listing
 from libs.common.scraping import ScrapingUtils
+from libs.common.settings import settings
 
 if TYPE_CHECKING:
     from libs.common.models import ListingDetail
 
 
-class VintedAPIConnector:
-    """Wrapper around ``AsyncVintedScraper`` that returns project ``Listing`` models.
+COOLDOWN_SECONDS = 300
+_redis: Redis | None = None
 
-    The ``vinted-scraper`` package calls ``/api/v2/catalog/items`` with automatic
-    cookie management via ``httpx``, bypassing DataDome's web protection for search.
+
+def _get_redis() -> Redis:
+    global _redis
+    if _redis is None:
+        _redis = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
+    return _redis
+
+
+class VintedAPIConnector:
+    """Wrapper around ``ReliableVintedScraper`` that returns project ``Listing`` models.
+
+    Access remains subject to Vinted protection.
     """
 
     BASE_URL = "https://www.vinted.fr"
     SOURCE = "vinted"
+    _cooldown_until = 0.0
 
     def __init__(self) -> None:
         self._scraping_utils = ScrapingUtils()
+
+    async def _cooldown_active(self) -> bool:
+        if monotonic() < self._cooldown_until:
+            return True
+        try:
+            return await source_cooldown_active(_get_redis(), self.SOURCE)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Vinted cooldown lookup failed: {}", type(exc).__name__)
+            return False
+
+    async def _start_cooldown(self) -> None:
+        type(self)._cooldown_until = monotonic() + COOLDOWN_SECONDS
+        try:
+            await set_source_cooldown(_get_redis(), self.SOURCE, COOLDOWN_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Vinted cooldown persistence failed: {}", type(exc).__name__)
+
+    @asynccontextmanager
+    async def _session(self) -> AsyncIterator[ReliableVintedScraper]:
+        if await self._cooldown_active():
+            raise RuntimeError("Vinted cooldown after access denial or rate limit")
+        config: dict[str, Any] = {"timeout": 30.0}
+        if settings.scraping_proxy_url:
+            config["proxy"] = settings.scraping_proxy_url
+        async with ReliableVintedScraper(self.BASE_URL, config=config) as scraper:
+            try:
+                await scraper.refresh_cookie()
+                yield scraper
+            except VintedHTTPError as exc:
+                if exc.status_code in {401, 403, 429}:
+                    await self._start_cooldown()
+                raise
+
+    @staticmethod
+    def _failure_reason(exc: Exception) -> str:
+        if isinstance(exc, VintedHTTPError):
+            return f"HTTP {exc.status_code}"
+        if isinstance(exc, RequestException):
+            return type(exc).__name__
+        if isinstance(exc, RuntimeError) and str(exc).startswith("Vinted cooldown"):
+            return "cooldown after access denial or rate limit"
+        return type(exc).__name__
 
     async def search_items(self, keyword: str, limit: int = 50) -> list[Listing]:
         """Search Vinted via the REST API and return ``Listing`` objects.
@@ -43,14 +104,10 @@ class VintedAPIConnector:
 
         logger.info("Searching Vinted API for: {}", keyword)
 
-        from vinted_scraper import AsyncVintedScraper
-
         results: list[Listing] = []
 
         try:
-            scraper = await AsyncVintedScraper.create(self.BASE_URL)
-
-            async with scraper:
+            async with self._session() as scraper:
                 params: dict[str, Any] = {
                     "search_text": keyword,
                     "per_page": min(limit, 96),
@@ -60,103 +117,48 @@ class VintedAPIConnector:
                 items = await scraper.search(params)
 
                 for item in items:
-                    # VintedItem exposes json_data with the raw API dict
-                    raw = getattr(item, "json_data", None) or {}
-                    listing = self._map_item_to_listing(raw)
+                    listing = self._map_item_to_listing(item)
                     if listing:
                         results.append(listing)
                         if len(results) >= limit:
                             break
 
         except Exception as exc:
-            logger.error(f"Vinted API search failed for '{keyword}': {exc}")
+            reason = self._failure_reason(exc)
+            logger.error("Vinted API search failed: {}", reason)
+            raise RuntimeError(f"Vinted API search failed: {reason}") from None
 
         return results
 
     async def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | None:
-        """Fetch detailed data for a single Vinted listing.
+        """Fetch description and photo for a single Vinted listing from its public page.
 
-        Uses ``AsyncVintedScraper.item()`` with cookie-based authentication.
         Vinted items are always shipped (``local_pickup_only=False``) and
-        offers are always enabled (``negotiation_enabled=True``).
-
-        Args:
-            listing_id: The Vinted item ID (numeric string).
-            obs_id: The observation ID to associate with the detail record.
-
-        Returns:
-            A populated ``ListingDetail`` or ``None`` if the fetch fails.
-
-        Note:
-            The ``/api/v2/items/:id`` endpoint may return 403 after a few
-            requests due to DataDome rate limiting.  Failures are logged and
-            ``None`` is returned rather than raising.
+        offers are always enabled (``negotiation_enabled=True``). Posting date,
+        seller age and counters are not exposed on the public page. Failures
+        are logged and ``None`` is returned rather than raising.
         """
-        from vinted_scraper import AsyncVintedScraper
-
         from libs.common.models import ListingDetail
 
         try:
-            scraper = await AsyncVintedScraper.create(self.BASE_URL)
-            async with scraper:
+            async with self._session() as scraper:
                 item = await scraper.item(listing_id)
-        except Exception:
-            logger.exception("Vinted item fetch failed for %s", listing_id)
+        except Exception as exc:
+            logger.warning("Vinted item fetch failed: {}", self._failure_reason(exc))
             return None
 
         if item is None:
             return None
 
-        description: str | None = item.description or None
-
-        # Collect photo URLs from the photos list (prefer full_size_url, fall back to url)
-        photo_urls: list[str] = []
-        for photo in item.photos or []:
-            url = photo.full_size_url or photo.url
-            if url:
-                photo_urls.append(url)
-
-        # original_posted_at — not directly on VintedItem; fall back to json_data
-        original_posted_at: datetime | None = None
-        raw_created = (item.json_data or {}).get("created_at_ts") or (item.json_data or {}).get(
-            "created_at"
-        )
-        if raw_created:
-            try:
-                if isinstance(raw_created, (int, float)):
-                    original_posted_at = datetime.fromtimestamp(raw_created, tz=UTC)
-                else:
-                    original_posted_at = datetime.fromisoformat(
-                        str(raw_created).replace("Z", "+00:00")
-                    )
-            except (ValueError, TypeError, OSError):
-                pass
-
-        # Seller info from VintedUser
-        seller_account_age_days: int | None = None
-        seller_transaction_count: int | None = None
-        user = item.user
-        if user is not None:
-            # last_loged_on_ts / last_logged_on_ts available but not registration date
-            # Use item_count as a proxy for transaction count if available
-            if user.item_count is not None:
-                seller_transaction_count = int(user.item_count)
-            # feedback_count is a closer proxy for completed transactions
-            if user.feedback_count is not None:
-                seller_transaction_count = int(user.feedback_count)
-
-        favourite_count = item.favourite_count
-        view_count = item.view_count
-
         return ListingDetail(
             obs_id=obs_id,
-            description=description,
-            photo_urls=photo_urls,
-            original_posted_at=original_posted_at,
-            seller_account_age_days=seller_account_age_days,
-            seller_transaction_count=seller_transaction_count,
-            view_count=view_count,
-            favorite_count=favourite_count,
+            description=item["description"],
+            photo_urls=item["photo_urls"],
+            original_posted_at=None,
+            seller_account_age_days=None,
+            seller_transaction_count=None,
+            view_count=None,
+            favorite_count=None,
             local_pickup_only=False,  # Vinted is always shipped
             negotiation_enabled=True,  # Vinted always allows offers
         )
@@ -176,11 +178,14 @@ class VintedAPIConnector:
         price_value, currency = self._extract_price(data)
         url = self._build_url(data.get("url"))
 
-        is_sold = bool(data.get("is_closed") or data.get("is_reserved"))
+        if data.get("is_closed") or data.get("is_reserved"):
+            return None
 
-        condition_raw = data.get("status") or None
+        item_box = data.get("item_box") or {}
+        box_condition = str(item_box.get("second_line") or "").rsplit("·", 1)[-1].strip()
+        condition_raw = data.get("status") or box_condition or None
         location = data.get("localization") or None
-        brand = data.get("brand_title") or None
+        brand = data.get("brand_title") or item_box.get("first_line") or None
         size = data.get("size_title") or None
         color = data.get("color1") or None
 
@@ -196,7 +201,7 @@ class VintedAPIConnector:
             seller_rating=None,
             shipping_cost=None,
             observed_at=datetime.now(UTC),
-            is_sold=is_sold,
+            is_sold=False,
             url=url,
             brand=brand,
             size=size,

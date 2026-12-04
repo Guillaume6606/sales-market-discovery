@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import secrets
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import lbc
+from lbc.exceptions import DatadomeError, RequestError
 from loguru import logger
+from redis.asyncio import Redis
 
 from libs.common.condition import normalize_condition
+from libs.common.cooldown import set_source_cooldown, source_cooldown_active
 from libs.common.models import Listing
 from libs.common.scraping import ScrapingUtils
 from libs.common.settings import settings
@@ -19,8 +25,34 @@ if TYPE_CHECKING:
     from libs.common.models import ListingDetail
 
 
+COOLDOWN_SECONDS = 300
+PROXY_DENIAL_RETRIES = 2
+_redis: Redis | None = None
+
+
+def _get_redis() -> Redis:
+    global _redis
+    if _redis is None:
+        _redis = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
+    return _redis
+
+
+def _denial_status(exc: Exception) -> int | None:
+    if isinstance(exc, DatadomeError):
+        return 403
+    if isinstance(exc, RequestError):
+        match = re.fullmatch(r"Request failed with status code (401|403|429)\.", str(exc))
+        if match:
+            return int(match.group(1))
+    return None
+
+
 def _proxy_from_settings() -> lbc.Proxy | None:
-    """Build an ``lbc.Proxy`` from ``SCRAPING_PROXY_URL`` if configured."""
+    """Build an ``lbc.Proxy`` from ``SCRAPING_PROXY_URL`` if configured.
+
+    With ``SCRAPING_PROXY_SESSION_SUFFIX`` each call gets its own proxy session,
+    so one client keeps one exit IP and a rebuilt client gets a new one.
+    """
     url = settings.scraping_proxy_url
     if not url:
         return None
@@ -30,11 +62,12 @@ def _proxy_from_settings() -> lbc.Proxy | None:
     if not parts.hostname or not parts.port:
         logger.warning("SCRAPING_PROXY_URL is set but missing host or port — ignoring")
         return None
+    suffix = settings.scraping_proxy_session_suffix.replace("{session}", secrets.token_hex(4))
     return lbc.Proxy(
         host=parts.hostname,
         port=parts.port,
         username=unquote(parts.username) if parts.username else None,
-        password=unquote(parts.password) if parts.password else None,
+        password=unquote(parts.password) + suffix if parts.password else None,
         scheme=parts.scheme or "http",
     )
 
@@ -43,7 +76,11 @@ class LeBonCoinAPIConnector:
     """Wrapper around ``lbc.Client`` that returns project ``Listing`` models."""
 
     MAX_PAGE_SIZE = 35
+    MAX_PAGES = 10
     SOURCE = "leboncoin"
+    DETAIL_SOURCE = "leboncoin_detail"
+    _cooldown_until = 0.0
+    _detail_cooldown_until = 0.0
 
     def __init__(
         self,
@@ -52,13 +89,43 @@ class LeBonCoinAPIConnector:
         proxy: lbc.Proxy | None = None,
     ) -> None:
         # Allow dependency injection for easier testing while still supporting proxy configuration.
+        self._proxy: lbc.Proxy | None = None
+        self._proxy_from_settings = client is None and proxy is None
         if client is not None:
             self._client = client
         else:
-            effective_proxy = proxy if proxy is not None else _proxy_from_settings()
-            self._client = lbc.Client(proxy=effective_proxy) if effective_proxy else lbc.Client()
+            self._proxy = proxy if proxy is not None else _proxy_from_settings()
+            self._client = lbc.Client(proxy=self._proxy, max_retries=0)
 
         self._scraping_utils = ScrapingUtils()
+
+    @classmethod
+    async def _cooldown_active(cls, *, detail: bool = False) -> bool:
+        """Search cooldown pauses everything; the detail cooldown pauses detail fetches only."""
+        if monotonic() < cls._cooldown_until:
+            return True
+        if detail and monotonic() < cls._detail_cooldown_until:
+            return True
+        try:
+            if await source_cooldown_active(_get_redis(), cls.SOURCE):
+                return True
+            return detail and await source_cooldown_active(_get_redis(), cls.DETAIL_SOURCE)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("LeBonCoin cooldown lookup failed: {}", type(exc).__name__)
+            return False
+
+    @classmethod
+    async def _start_cooldown(cls, *, detail: bool = False) -> None:
+        if detail:
+            cls._detail_cooldown_until = monotonic() + COOLDOWN_SECONDS
+        else:
+            cls._cooldown_until = monotonic() + COOLDOWN_SECONDS
+        try:
+            await set_source_cooldown(
+                _get_redis(), cls.DETAIL_SOURCE if detail else cls.SOURCE, COOLDOWN_SECONDS
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("LeBonCoin cooldown persistence failed: {}", type(exc).__name__)
 
     async def search_items(
         self,
@@ -83,6 +150,9 @@ class LeBonCoinAPIConnector:
 
         if not keyword and not url:
             raise ValueError("Either keyword or url must be provided")
+
+        if await self._cooldown_active():
+            raise RuntimeError("LeBonCoin cooldown after access denial or rate limit")
 
         per_page = min(max(limit, 1), self.MAX_PAGE_SIZE)
         remaining = limit
@@ -109,33 +179,54 @@ class LeBonCoinAPIConnector:
                     continue
                 filters[key] = value
 
-        while remaining > 0:
+        while remaining > 0 and page <= self.MAX_PAGES:
             filters["page"] = page
 
             try:
-                raw_response = await asyncio.to_thread(self._client.search, **filters)
-            except Exception as exc:  # pragma: no cover - defensive logging
-                logger.error(f"LeBonCoin API search failed (page={page}): {exc}")
-                break
+                raw_response = await self._call("search", **filters)
+            except Exception as exc:
+                denied_status = _denial_status(exc)
+                if denied_status is not None:
+                    await self._start_cooldown()
+                reason = f"HTTP {denied_status}" if denied_status else type(exc).__name__
+                logger.error("LeBonCoin API search failed (page={}): {}", page, reason)
+                raise RuntimeError(f"LeBonCoin search failed: {reason}") from None
 
             ads = list(getattr(raw_response, "ads", []) or [])
             if not ads:
                 break
 
+            mapped = 0
             for ad in ads:
                 listing = self._map_ad_to_listing(ad)
                 if listing:
                     results.append(listing)
+                    mapped += 1
                     remaining -= 1
                     if remaining == 0:
                         break
 
-            if len(ads) < per_page:
+            if len(ads) < per_page or mapped == 0:
                 break
 
             page += 1
 
         return results
+
+    async def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """Call the SDK; a denial behind a rotating proxy is retried on a new session."""
+        retries = PROXY_DENIAL_RETRIES if self._proxy is not None else 0
+        for attempt in range(retries + 1):
+            try:
+                return await asyncio.to_thread(getattr(self._client, method), *args, **kwargs)
+            except Exception as exc:
+                if _denial_status(exc) is None or attempt == retries:
+                    raise
+                logger.warning("LeBonCoin denial, retrying on a fresh proxy session")
+                if self._proxy_from_settings:
+                    self._proxy = _proxy_from_settings()
+                self._client = await asyncio.to_thread(lbc.Client, proxy=self._proxy, max_retries=0)
+        raise RuntimeError("LeBonCoin request exhausted retries")
 
     def _map_ad_to_listing(self, ad: Any) -> Listing | None:
         ad_data = self._ad_to_dict(ad)
@@ -174,7 +265,7 @@ class LeBonCoinAPIConnector:
             color=None,
         )
 
-    def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | None:
+    async def fetch_detail(self, listing_id: str, obs_id: int) -> ListingDetail | None:
         """Fetch detailed data for a single LeBonCoin listing.
 
         Uses ``lbc.Client.get_ad()`` to retrieve the full ad object, then maps
@@ -191,10 +282,14 @@ class LeBonCoinAPIConnector:
         """
         from libs.common.models import ListingDetail
 
+        if await self._cooldown_active(detail=True):
+            return None
         try:
-            ad = self._client.get_ad(listing_id)
-        except Exception:
-            logger.exception("LeBonCoin get_ad failed for %s", listing_id)
+            ad = await self._call("get_ad", listing_id)
+        except Exception as exc:
+            if _denial_status(exc) is not None:
+                await self._start_cooldown(detail=True)
+            logger.warning("LeBonCoin detail fetch failed: {}", type(exc).__name__)
             return None
 
         if ad is None:
@@ -223,16 +318,19 @@ class LeBonCoinAPIConnector:
         seller_account_age_days: int | None = None
         seller_transaction_count: int | None = None
         try:
-            user = ad.user  # triggers lbc API call for user profile
+            user = (
+                None
+                if await self._cooldown_active(detail=True)
+                else await asyncio.to_thread(getattr, ad, "user")
+            )
             registered_at_str = getattr(user, "registered_at", None)
             if registered_at_str:
                 reg_dt = datetime.fromisoformat(registered_at_str.replace("Z", "+00:00"))
                 seller_account_age_days = (datetime.now(UTC) - reg_dt).days
-            total_ads = getattr(user, "total_ads", None)
-            if total_ads is not None:
-                seller_transaction_count = int(total_ads)
-        except Exception:
-            logger.debug("Could not fetch LBC user profile for ad %s", listing_id)
+        except Exception as exc:
+            if _denial_status(exc) is not None:
+                await self._start_cooldown(detail=True)
+            logger.debug("LeBonCoin user profile fetch failed: {}", type(exc).__name__)
 
         # LBC does not expose negotiation/pickup flags in the public API
         return ListingDetail(
@@ -390,7 +488,9 @@ async def fetch_leboncoin_api_listings(
     limit: int = 50,
     **search_kwargs: Any,
 ) -> list[Listing]:
-    connector = LeBonCoinAPIConnector()
+    if await LeBonCoinAPIConnector._cooldown_active():
+        raise RuntimeError("LeBonCoin cooldown after access denial or rate limit")
+    connector = await asyncio.to_thread(LeBonCoinAPIConnector)
     url = search_kwargs.pop("url", None)
     locations = search_kwargs.pop("locations", None)
     sort = search_kwargs.pop("sort", lbc.Sort.NEWEST)
@@ -410,10 +510,8 @@ async def fetch_leboncoin_api_listings(
 
 
 async def fetch_leboncoin_api_sold(keyword: str, limit: int = 50) -> list[Listing]:
-    logger.warning(
-        "LeBonCoin API does not expose sold listings; returning active listings as proxy."
-    )
-    return await fetch_leboncoin_api_listings(keyword, limit)
+    logger.warning("LeBonCoin has no verified sold feed; sold ingestion is disabled.")
+    return []
 
 
 def parse_leboncoin_api_ads(ads: Iterable[Any]) -> list[Listing]:

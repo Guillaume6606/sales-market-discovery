@@ -13,6 +13,7 @@ from sqlalchemy import (
     Column,
     Date,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -49,11 +50,14 @@ class ProductTemplate(Base):
     price_max = Column(Numeric)
     providers = Column(ARRAY(Text), default=list)
     words_to_avoid = Column(ARRAY(Text), default=list)
+    required_tokens = Column(ARRAY(Text), nullable=False, default=list, server_default="{}")
+    excluded_tokens = Column(ARRAY(Text), nullable=False, default=list, server_default="{}")
     enable_llm_validation = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
     created_at = Column(TIMESTAMP(timezone=True), server_default=func.now())
     updated_at = Column(TIMESTAMP(timezone=True), server_default=func.now(), onupdate=func.now())
     last_ingested_at = Column(TIMESTAMP(timezone=True))
+    ingestion_interval_minutes = Column(Integer, nullable=False, default=60, server_default="60")
 
     category = relationship("Category", back_populates="products")
 
@@ -75,13 +79,20 @@ class ListingObservation(Base):
     is_sold = Column(Boolean)
     seller_rating = Column(Numeric)
     shipping_cost = Column(Numeric)
+    delivery_to_france = Column(Boolean)
+    delivery_evidence = Column(Text)
     location = Column(Text)
     observed_at = Column(TIMESTAMP(timezone=True))
     url = Column(Text)  # Listing URL for direct access
+    first_seen_at = Column(TIMESTAMP(timezone=True))
+    updated_at = Column(TIMESTAMP(timezone=True))
+    evidence_type = Column(Text, nullable=False, default="asking", server_default="asking")
     last_seen_at = Column(TIMESTAMP(timezone=True))
     is_stale = Column(Boolean, server_default="false", default=False)
     llm_validated = Column(Boolean, default=False)
     llm_validation_result = Column(JSON)
+    vision_result = Column(JSONB)
+    vision_checked_at = Column(TIMESTAMP(timezone=True))
     llm_validated_at = Column(TIMESTAMP(timezone=True))
     screenshot_path = Column(Text)
 
@@ -89,6 +100,21 @@ class ListingObservation(Base):
     detail = relationship("ListingDetailORM", back_populates="observation", uselist=False)
     enrichment = relationship("ListingEnrichment", back_populates="observation", uselist=False)
     score = relationship("ListingScore", back_populates="observation", uselist=False)
+
+
+class ListingObservationEvent(Base):
+    __tablename__ = "listing_observation_event"
+
+    event_id = Column(BigInteger, primary_key=True, autoincrement=True)
+    obs_id = Column(
+        BigInteger, ForeignKey("listing_observation.obs_id"), nullable=False, index=True
+    )
+    recorded_at = Column(TIMESTAMP(timezone=True), nullable=False)
+    price = Column(Numeric)
+    currency = Column(Text)
+    is_sold = Column(Boolean, nullable=False)
+    evidence_type = Column(Text, nullable=False)
+    payload = Column(JSON)
 
 
 class ProductDailyMetrics(Base):
@@ -125,6 +151,7 @@ class MarketPriceNormal(Base):
 
 class PMNHistory(Base):
     __tablename__ = "pmn_history"
+    __table_args__ = (Index("ix_pmn_history_product_computed", "product_id", "computed_at"),)
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     product_id = Column(UUID, ForeignKey("product_template.product_id"), nullable=False)
@@ -134,6 +161,7 @@ class PMNHistory(Base):
     pmn_high = Column(Numeric)
     confidence = Column(Numeric)
     sample_size = Column(Integer)
+    is_valid = Column(Boolean, nullable=False, default=False, server_default="false")
 
     product = relationship("ProductTemplate", back_populates="pmn_history")
 
@@ -162,6 +190,11 @@ class AlertEvent(Base):
     sent_at = Column(TIMESTAMP(timezone=True))
     delivery = Column(JSON)
     suppressed = Column(Boolean)
+    idempotency_key = Column(Text, unique=True)
+    delivery_status = Column(Text, nullable=False, default="pending", server_default="pending")
+    delivery_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    next_attempt_at = Column(TIMESTAMP(timezone=True))
+    created_at = Column(TIMESTAMP(timezone=True), server_default=func.now())
 
     # Relationships
     rule = relationship("AlertRule")
@@ -225,6 +258,8 @@ class ConnectorAudit(Base):
             "audit_mode IN ('continuous', 'on_demand', 'cli')",
             name="ck_connector_audit_mode",
         ),
+        Index("ix_connector_audit_obs", "obs_id"),
+        Index("ix_connector_audit_source_date", "source", "audited_at"),
     )
 
     audit_id = Column(UUID, primary_key=True, server_default=func.gen_random_uuid())
@@ -246,6 +281,7 @@ class ConnectorAudit(Base):
 
 class ListingDetailORM(Base):
     __tablename__ = "listing_detail"
+    __table_args__ = (Index("ix_listing_detail_fetched_at", "fetched_at"),)
 
     detail_id = Column(BigInteger, primary_key=True, autoincrement=True)
     obs_id = Column(
@@ -272,6 +308,7 @@ class ListingDetailORM(Base):
 
 class ListingEnrichment(Base):
     __tablename__ = "listing_enrichment"
+    __table_args__ = (Index("ix_listing_enrichment_enriched_at", "enriched_at"),)
 
     enrichment_id = Column(BigInteger, primary_key=True, autoincrement=True)
     obs_id = Column(
@@ -321,6 +358,11 @@ class ListingScore(Base):
     score_breakdown = Column(JSONB)
     scored_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
 
+    __table_args__ = (
+        Index("ix_listing_score_product_confidence", product_id, risk_adjusted_confidence.desc()),
+        Index("ix_listing_score_product_spread", product_id, arbitrage_spread_eur.desc()),
+    )
+
     observation = relationship("ListingObservation", back_populates="score")
     product = relationship("ProductTemplate")
 
@@ -334,7 +376,7 @@ ProductTemplate.pmn_history = relationship("PMNHistory", back_populates="product
 
 # Standardized Listing model for all connectors
 class Listing(BaseModel):
-    source: Literal["ebay", "leboncoin", "vinted"]
+    source: Literal["ebay", "leboncoin", "vinted", "cashconverters"]
     listing_id: str
     title: str
     price: float | None
@@ -344,8 +386,11 @@ class Listing(BaseModel):
     location: str | None
     seller_rating: float | None
     shipping_cost: float | None
+    delivery_to_france: bool | None = None
+    delivery_evidence: str | None = None
     observed_at: datetime  # sold_at or seen_at
     is_sold: bool
+    evidence_type: Literal["asking", "verified_sale", "unknown"] = "asking"
     url: str | None
     brand: str | None = None
     size: str | None = None
@@ -372,3 +417,33 @@ class ListingDetail(BaseModel):
         if self.photo_count is None and self.photo_urls:
             self.photo_count = len(self.photo_urls)
         return self
+
+
+class VisionRequest(Base):
+    __tablename__ = "vision_request"
+    request_key = Column(Text, primary_key=True)
+    status = Column(Text, nullable=False)
+    owner_token = Column(Text, nullable=False)
+    lease_expires_at = Column(TIMESTAMP(timezone=True), nullable=False)
+    result = Column(JSONB)
+    created_at = Column(TIMESTAMP(timezone=True), server_default=func.now(), nullable=False)
+
+
+class VisionBudget(Base):
+    __tablename__ = "vision_budget"
+    period = Column(Text, primary_key=True)
+    currency = Column(Text, primary_key=True)
+    reserved = Column(Numeric(18, 8), nullable=False, server_default="0")
+    __table_args__ = (CheckConstraint("reserved >= 0"),)
+
+
+class VisionAttempt(Base):
+    __tablename__ = "vision_attempt"
+    attempt_id = Column(BigInteger, primary_key=True, autoincrement=True)
+    request_key = Column(Text, ForeignKey("vision_request.request_key"), nullable=False)
+    period = Column(Text, nullable=False)
+    currency = Column(Text, nullable=False)
+    reserved = Column(Numeric(18, 8), nullable=False)
+    metadata_json = Column(JSONB)
+    actual_cost = Column(Numeric(18, 8))
+    reconciled_at = Column(TIMESTAMP(timezone=True))

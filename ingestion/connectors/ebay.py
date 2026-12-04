@@ -11,8 +11,10 @@ module talks to the Buy Browse API instead:
 """
 
 import base64
+import math
 import time
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -125,10 +127,10 @@ async def fetch_ebay_sold(keyword: str, limit: int = 50) -> list[Listing]:
 async def fetch_ebay_listings(keyword: str, limit: int = 50) -> list[Listing]:
     """Fetch active listings from the Browse API ``item_summary/search``."""
     if not _credentials_ready():
-        return []
+        raise RuntimeError("eBay production credentials or token unavailable")
     token = await _get_app_token()
     if not token:
-        return []
+        raise RuntimeError("eBay production credentials or token unavailable")
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -137,7 +139,8 @@ async def fetch_ebay_listings(keyword: str, limit: int = 50) -> list[Listing]:
     params = {
         "q": keyword,
         "limit": str(min(limit, 200)),  # Browse API max page size
-        "filter": "priceCurrency:EUR",
+        "filter": "priceCurrency:EUR,deliveryCountry:FR,buyingOptions:{FIXED_PRICE}",
+        "sort": "newlyListed",
     }
 
     try:
@@ -148,7 +151,7 @@ async def fetch_ebay_listings(keyword: str, limit: int = 50) -> list[Listing]:
                 params=params,
             )
             r.raise_for_status()
-            return parse_ebay_browse_response(r.json(), is_sold=False)
+            return parse_ebay_browse_response(r.json(), is_sold=False, delivery_country="FR")
     except httpx.HTTPStatusError as e:
         logger.error(
             f"eBay Browse API HTTP error for '{keyword}': "
@@ -158,7 +161,7 @@ async def fetch_ebay_listings(keyword: str, limit: int = 50) -> list[Listing]:
         logger.error(f"eBay Browse API request error for '{keyword}': {e}")
     except Exception as e:
         logger.error(f"Unexpected error fetching eBay listings for '{keyword}': {e}", exc_info=True)
-    return []
+    raise RuntimeError("eBay Browse request failed")
 
 
 def _extract_brand_from_title(title: str) -> str | None:
@@ -195,12 +198,19 @@ def _extract_brand_from_title(title: str) -> str | None:
 def _shipping_cost_from_options(item: dict[str, Any]) -> float | None:
     for option in item.get("shippingOptions") or []:
         cost = (option or {}).get("shippingCost") or {}
-        value = cost.get("value")
-        if value is not None:
-            try:
-                return float(value)
-            except (ValueError, TypeError):
-                continue
+        destination = (option or {}).get("shipToLocationUsedForEstimate") or {}
+        if (
+            cost.get("currency") != "EUR"
+            or destination.get("country") != "FR"
+            or option.get("shippingCostType") != "FIXED"
+        ):
+            continue
+        try:
+            value = float(cost.get("value"))
+        except (ValueError, TypeError):
+            continue
+        if math.isfinite(value) and value >= 0:
+            return value
     return None
 
 
@@ -211,7 +221,9 @@ def _location_from_item(item: dict[str, Any]) -> str | None:
     return joined or None
 
 
-def parse_ebay_browse_response(response_data: dict, is_sold: bool = False) -> list[Listing]:
+def parse_ebay_browse_response(
+    response_data: dict, is_sold: bool = False, *, delivery_country: str | None = None
+) -> list[Listing]:
     """Parse a Browse API ``item_summary/search`` response into ``Listing`` objects."""
     if not response_data:
         return []
@@ -250,11 +262,15 @@ def parse_ebay_browse_response(response_data: dict, is_sold: bool = False) -> li
             currency = price_data.get("currency") or "EUR"
 
             seller_rating = None
-            feedback_score = (item.get("seller") or {}).get("feedbackScore")
-            if feedback_score is not None:
+            feedback_percentage = (item.get("seller") or {}).get("feedbackPercentage")
+            if feedback_percentage is not None and not isinstance(feedback_percentage, bool):
                 try:
-                    seller_rating = float(feedback_score)
-                except (ValueError, TypeError):
+                    percentage = Decimal(str(feedback_percentage))
+                    if percentage.is_finite() and 0 <= percentage <= 100:
+                        seller_rating = float(
+                            (percentage / 20).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+                        )
+                except (InvalidOperation, ValueError, TypeError):
                     pass
 
             condition = item.get("condition") or "Unknown"
@@ -275,6 +291,10 @@ def parse_ebay_browse_response(response_data: dict, is_sold: bool = False) -> li
                 location=_location_from_item(item),
                 seller_rating=seller_rating,
                 shipping_cost=_shipping_cost_from_options(item),
+                delivery_to_france=True if delivery_country == "FR" else None,
+                delivery_evidence="eBay Browse search filter deliveryCountry:FR; confirm address at checkout"
+                if delivery_country == "FR"
+                else None,
                 observed_at=datetime.now(UTC),
                 is_sold=is_sold,
                 url=url,
@@ -351,9 +371,6 @@ def fetch_detail(listing_id: str, obs_id: int) -> "ListingDetail | None":
         except (ValueError, AttributeError):
             pass
 
-    feedback_score = (item.get("seller") or {}).get("feedbackScore")
-    seller_transaction_count = int(feedback_score) if feedback_score is not None else None
-
     watch_count = item.get("watchCount")
     favorite_count = int(watch_count) if watch_count is not None else None
 
@@ -370,7 +387,7 @@ def fetch_detail(listing_id: str, obs_id: int) -> "ListingDetail | None":
         negotiation_enabled=negotiation_enabled,
         original_posted_at=original_posted_at,
         seller_account_age_days=None,  # Not exposed by the Browse API
-        seller_transaction_count=seller_transaction_count,
+        seller_transaction_count=None,
         view_count=None,  # Not exposed by the Browse API
         favorite_count=favorite_count,
     )

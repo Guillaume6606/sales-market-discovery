@@ -5,6 +5,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from ui.lib.api import (
+    api_get,
     fetch_audit_results,
     fetch_computation_status,
     fetch_health_overview,
@@ -14,6 +15,7 @@ from ui.lib.api import (
     fetch_product_health,
 )
 from ui.lib.components import paginator
+from ui.lib.config import SUPPORTED_PROVIDERS
 from ui.lib.formatters import relative_time
 from ui.lib.theme import COLORS, PLOTLY_LAYOUT, status_badge
 
@@ -27,13 +29,14 @@ with st.spinner("Loading health data..."):
     overview = fetch_health_overview()
 
 if overview:
-    sys_status = overview.get("system_status", "red")
+    st.caption("Backend health endpoint reachable")
+    sys_status = overview.get("ingestion_status", overview.get("system_status", "gray"))
     if sys_status == "green":
-        st.success("All systems operational")
-    elif sys_status == "yellow":
-        st.warning("System degraded")
+        st.success("Ingestion healthy — completed fetches and product freshness checked")
+    elif sys_status in {"yellow", "red"}:
+        st.warning("Ingestion degraded — connector failures or stale product data")
     else:
-        st.error("Issues detected")
+        st.info("Ingestion health unknown — no completed fetches in the last 24 hours")
 else:
     st.warning("Could not reach backend — health data unavailable")
 
@@ -48,6 +51,27 @@ if st.button("Refresh", key="health_refresh"):
     st.rerun()
 
 st.divider()
+
+st.subheader("Photo analysis")
+try:
+    vision_response = api_get("/health/vision")
+    vision_response.raise_for_status()
+    vision_health = vision_response.json()
+    st.write(
+        f"{'Enabled' if vision_health['enabled'] else 'Disabled'} · {vision_health['mode']} · {vision_health['model']}"
+    )
+    for warning in vision_health.get("warnings", []):
+        st.warning(warning.replace("_", " "))
+    st.json(
+        {
+            "requests": vision_health["requests"],
+            "spent_or_reserved": vision_health["budgets"],
+            "monthly_limits": vision_health["limits"],
+        },
+        expanded=False,
+    )
+except Exception:
+    st.info("Photo analysis health is unavailable.")
 
 # ---------------------------------------------------------------------------
 # Connector health cards
@@ -67,22 +91,30 @@ if ingestion_health:
                         conn_status = c.get("status", "gray")
                         break
 
+            conn_label = {
+                "green": "Healthy",
+                "yellow": "Degraded",
+                "red": "Fetch failures",
+                "gray": "Unknown",
+            }.get(conn_status, "Unknown")
             st.markdown(
-                f"### {source.title()} &nbsp; {status_badge(conn_status)}",
+                f"### {source.title()} &nbsp; {status_badge(conn_status, {'green': 'Healthy', 'yellow': 'Degraded', 'red': 'Fetch failures', 'gray': 'Unknown'}.get(conn_status, 'Unknown'))}",
                 unsafe_allow_html=True,
             )
 
             sr24 = conn.get("success_rate_24h")
             sr7 = conn.get("success_rate_7d")
             st.metric(
-                "Success Rate 24h",
+                "Fetch Success 24h",
                 f"{sr24:.0%}" if sr24 is not None else "N/A",
             )
             st.metric(
-                "Success Rate 7d",
+                "Fetch Success 7d",
                 f"{sr7:.0%}" if sr7 is not None else "N/A",
             )
 
+            st.caption(f"Completed fetches: {conn.get('completed_runs_24h', 0)} (24h)")
+            st.caption("Empty results count as no data, not success; skipped runs are excluded.")
             avg_dur = conn.get("avg_duration_s")
             st.caption(f"Avg duration: {avg_dur:.1f}s" if avg_dur else "No duration data")
             st.caption(f"Persisted: {conn.get('total_listings_persisted', 0)}")
@@ -219,7 +251,7 @@ st.subheader("Recent Ingestion Runs")
 rc1, rc2 = st.columns(2)
 with rc1:
     run_source_filter = st.selectbox(
-        "Source", ["All", "ebay", "leboncoin", "vinted"], key="health_run_source"
+        "Source", ["All", *SUPPORTED_PROVIDERS], key="health_run_source"
     )
 with rc2:
     run_status_filter = st.selectbox(

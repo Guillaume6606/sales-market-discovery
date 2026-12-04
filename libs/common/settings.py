@@ -1,3 +1,6 @@
+from decimal import Decimal
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
@@ -30,6 +33,8 @@ class Settings(BaseSettings):
 
     # Scraping proxy (rotating residential, format: http://user:pass@host:port)
     scraping_proxy_url: str | None = None
+    # Appended to the proxy password per client; {session} is a random id (pins one exit IP)
+    scraping_proxy_session_suffix: str = ""
 
     # LLM Configuration (Gemini via Vertex AI)
     gemini_api_key: str | None = None
@@ -52,6 +57,10 @@ class Settings(BaseSettings):
     stale_listing_days: int = Field(default=7)
     connector_failure_threshold: int = Field(default=3)
     min_pmn_confidence: float = Field(default=0.3)
+    working_capital_eur: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    alert_freshness_minutes: int = Field(default=60, ge=1, le=1440)
+    alert_delivery_batch_size: int = Field(default=20, ge=1, le=100)
+    alert_max_attempts: int = Field(default=5, ge=1, le=10)
 
     # Connector audit
     audit_enabled: bool = False
@@ -61,13 +70,30 @@ class Settings(BaseSettings):
     audit_daily_token_budget: int = 100000
 
     # Enrichment pipeline
-    enrichment_enabled: bool = True
+    vision_shadow_mode: bool = True
+    vision_batch_size: int = Field(default=50, ge=1, le=200)
+    enrichment_enabled: bool = False
     enrichment_batch_size: int = 50
     enrichment_re_enrichment_batch_size: int = 20
     enrichment_re_enrichment_age_days: int = 7
-    enrichment_llm_model: str = "gemini-2.0-flash"
+    enrichment_llm_model: str = "gemini-2.5-flash-lite"
     enrichment_max_tokens_per_day: int = 500_000
     enrichment_budget_cap_eur_per_month: float = 120.0
+
+    # Listing vision (shadow extraction; currencies are budgeted independently).
+    vision_enabled: bool = False
+    vision_provider: str = "gemini"
+    vision_model: str = "gemini-3.1-flash-lite"
+    vision_local_model_revision: str | None = None
+    vision_local_base_url: str = "http://localhost:8080/v1"
+    scaleway_api_key: str | None = None
+    vision_monthly_budget_usd: Decimal = Field(default=Decimal("10"), ge=0)
+    vision_monthly_budget_eur: Decimal = Field(default=Decimal("10"), ge=0)
+    vision_response_mode: Literal["json_schema", "json_object"] = "json_schema"
+    vision_max_output_tokens: int = Field(default=512, ge=128, le=4096)
+    vision_image_hosts: str = (
+        "ebayimg.com,lbcpics.com,leboncoin.fr,vinted.net,vinted.com,cashconverters.fr"
+    )
 
     # Detail fetch
     detail_fetch_enabled: bool = True
@@ -83,6 +109,19 @@ class Settings(BaseSettings):
     scoring_sell_shipping_clothing: float = 5.0
     scoring_sell_shipping_default: float = 7.0
     scoring_vinted_buyer_fee_pct: float = 0.05
+
+    # Worker topology: comma-separated providers ingested by the remote (home) worker.
+    worker_role: Literal["primary", "remote"] = "primary"
+    remote_providers: str = ""
+
+    # eBay.fr completed-sales comparables (operator opt-in; proposals never authorize alerts)
+    sold_comps_enabled: bool = False
+    sold_comps_min_comparables: int = Field(default=8, ge=1, le=200)
+    sold_comps_max_requests_per_run: int = Field(default=3, ge=1, le=20)
+    sold_comps_refresh_days: int = Field(default=7, ge=7, le=90)
+    sold_comps_window_days: int = Field(default=90, ge=1, le=365)
+    sold_comps_cooldown_seconds: int = Field(default=86400, ge=3600)
+    sold_comps_min_delay_seconds: float = Field(default=5.0, gt=0, le=120)
 
     class Config:
         env_file = ".env"
